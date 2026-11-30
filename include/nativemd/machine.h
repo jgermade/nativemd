@@ -102,6 +102,17 @@ void wait_vblank(void);
 /* Yield frame by frame until cond(user) returns true. Checked once per frame. */
 void wait_until(bool (*cond)(void *user), void *user);
 
+/*
+ * A busy wait of `cycles` 68000 cycles with interrupts masked (SR's mask 6 or more: an
+ * interrupt handler, or code that raised it), such as a delay loop. Main code otherwise
+ * takes no time (docs/contract.md, "Execution model"); this declares time the original
+ * spends where nothing of the game can run, so what goes on meanwhile is kept: the
+ * engine lets floor(cycles / cycles per frame) frames pass, with the display, the Z80 and
+ * the sound running and the game frozen (no game code, no interrupts), once the current
+ * handler or frame is over. The call itself returns at once. Fatal with the mask below 6.
+ */
+void stall_cycles(uint32_t cycles);
+
 /* ------------------------------------------------------------------------ */
 /* Routines called by address                                                */
 /* ------------------------------------------------------------------------ */

@@ -37,14 +37,24 @@ uint8_t z80_rd(uint16_t addr);
 void    z80_wr(uint16_t addr, uint8_t value);
 
 /*
- * Waiting. The Z80 program runs in its own coroutine with its own clock.
- * z80_wait_until yields until cond(user) is true; z80_wait_vblank yields
- * until the next Z80 interrupt (raised once per frame at VBlank).
- * (Coroutine scheduling is milestone 5; these are declared now so drivers
- * can be written against the final API.)
+ * Time. The Z80 program runs in its own coroutine with its own clock (Z80 cycles,
+ * master clock / 15), started at the routine for 0000 when the 68000 releases the
+ * Z80's reset. Its code takes no time except what it declares:
+ *   z80_delay(n)       n Z80 cycles pass (what the original's instructions take,
+ *                      where timing matters: a sample loop's period);
+ *   z80_wait_until     cond(user) is polled, time passing, until it is true;
+ *   z80_wait_vblank    until the next frame's start (the Z80 interrupt, raised at
+ *                      VBlank; its handler at 0038 runs first if IFF1 is set and
+ *                      the interrupt mode is 1).
+ * The Z80's writes to the YM2612 and the PSG reach the chips at its clock. The
+ * 68000's code has no elapsed time: the Z80 sees its writes to Z80 RAM as made at
+ * the start of the frame (docs/contract.md, "Z80").
  */
+void z80_delay(unsigned cycles);
 void z80_wait_until(bool (*cond)(void *user), void *user);
 void z80_wait_vblank(void);
+/* Z80 cycles since the start of the current frame. */
+unsigned z80_cycles(void);
 
 /* Routines reached by address inside Z80 space (jump tables, RST vectors). */
 typedef void (*z80_routine_fn)(void);

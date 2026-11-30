@@ -7,7 +7,7 @@
  * with none checks the C on the engine's own timing.
  *
  * Usage: PROGRAM ROM --frames N --idle START:END [--sym FILE] [--input FILE]
- *                [--trace FILE] [--state-out FILE] [--max-cycles N]
+ *                [--trace FILE] [--state-out FILE] [--max-cycles N] [--wav FILE]
  */
 #ifndef NMD_HARNESS_HYBRID_H
 #define NMD_HARNESS_HYBRID_H

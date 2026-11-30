@@ -77,6 +77,12 @@ void nmd_set_entry(uint32_t pc);
 /* The address the game's main routine starts at: the reset PC or nmd_set_entry's. */
 uint32_t nmd_entry_pc(void);
 
+/*
+ * stall_cycles (machine.h) without its interrupt-mask check: for harnesses that run
+ * original interrupt handlers and know their cycles (the oracle's hybrid mode).
+ */
+void nmd_stall(uint64_t cycles);
+
 /* True once the game's main routine has returned (normally never). */
 bool nmd_game_finished(void);
 
@@ -103,8 +109,8 @@ const uint32_t *nmd_framebuffer(int *width, int *height);
 
 /*
  * Machine state snapshot (docs/harness.md, "State files"): CPU registers,
- * RAM, VRAM, CRAM, VSRAM, VDP registers, Z80 RAM, and the VDP / I/O / Z80
- * latches. Used to capture the inputs of a routine on the oracle and replay
+ * RAM, VRAM, CRAM, VSRAM, VDP registers, Z80 RAM, the VDP / I/O / Z80
+ * latches and the PSG's registers. Used to capture the inputs of a routine on the oracle and replay
  * them on the candidate.
  */
 typedef struct nmd_state_image {
@@ -127,6 +133,11 @@ typedef struct nmd_state_image {
     uint32_t  z80_bank;
     uint8_t   ym_addr[2];
     uint8_t   ym_reg[2][256];
+    /* PSG registers (state version 3) */
+    uint16_t  psg_tone[3];
+    uint8_t   psg_vol[4];      /* attenuation, 15 = off */
+    uint8_t   psg_noise;
+    uint8_t   psg_latch;       /* channel * 2 + (1: volume) */
 } nmd_state_image;
 
 bool nmd_state_save(const char *path);   /* capture + write */

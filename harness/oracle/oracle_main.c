@@ -11,6 +11,8 @@
  * Options:
  *   --trace FILE           write the bus trace
  *   --state-out FILE       write the final state
+ *   --wav FILE             the sound, as a 16-bit stereo WAV file (48 kHz; full runs time the
+ *                          68000's writes by its cycles)
  *   --input FILE           pad script: one line per frame, "P1 [P2]" in hex
  *   --sym FILE             symbols "ADDRESS NAME" (names usable below)
  *   --idle START[:END]     idle loop (END defaults to the next symbol)
@@ -97,7 +99,7 @@ int main(int argc, char **argv)
     const char *resume = NULL;
     const char *captures[64];
     int ncaptures = 0;
-    const char *capture_dir = ".";
+    const char *capture_dir = ".", *wav_path = NULL;
     unsigned capture_max = 16, capture_every = 1;
     uint64_t frames = 0, max_cycles = 10000000;
     bool irq = false;
@@ -112,6 +114,7 @@ int main(int argc, char **argv)
         else if (OPT("--trace"))       trace_path = v;
         else if (OPT("--state"))       state_in = v;
         else if (OPT("--state-out"))   state_out = v;
+        else if (OPT("--wav"))         wav_path = v;
         else if (OPT("--call"))        call = v;
         else if (OPT("--pc"))          resume = v;
         else if (OPT("--input"))       input = v;
@@ -151,6 +154,11 @@ int main(int argc, char **argv)
     uint8_t *rom = read_file(rom_path, &rom_size);
     static const nmd_game no_game = { .name = "oracle" };
     nmd_config cfg = { .video = video, .overseas = overseas, .rom_writes = rom_writes, .no_render = true };
+    nmd_null_host host = { 0 };
+    if (wav_path) {
+        cfg.host = nmd_null_host_make(&host);
+        if (!nmd_null_host_wav_open(&host, &cfg.host, wav_path)) { perror(wav_path); return 2; }
+    }
     if (!nmd_init(&cfg, &no_game, rom, rom_size)) return 2;
     nmd_set_fatal_handler(fatal_handler);
     oracle_setup();
@@ -202,6 +210,7 @@ int main(int argc, char **argv)
                 (unsigned long long)lags, (unsigned long long)first_lag);
     if (ncaptures) fprintf(stderr, "nmd-oracle: %u state(s) captured in %s\n", oracle_captured(), capture_dir);
     nmd_shutdown();
+    if (!nmd_null_host_wav_close(&host)) { perror(wav_path); return 2; }
     free(rom);
     free(pads);
     return 0;

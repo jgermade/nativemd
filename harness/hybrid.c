@@ -52,7 +52,7 @@ static void fatal_handler(const char *msg)
 
 int nmd_hybrid_main(int argc, char **argv, const nmd_game *game)
 {
-    const char *rom_path = NULL, *idle = NULL, *input = NULL, *trace_path = NULL, *state_out = NULL;
+    const char *rom_path = NULL, *idle = NULL, *input = NULL, *trace_path = NULL, *state_out = NULL, *wav_path = NULL;
     const char *state_in = NULL, *entry = NULL;
     const char *syms[4];
     int nsyms = 0;
@@ -76,6 +76,7 @@ int nmd_hybrid_main(int argc, char **argv, const nmd_game *game)
         else if (!strcmp(a, "--pc") && v)         { entry = v; i++; }
         else if (!strcmp(a, "--max-cycles") && v) { max_cycles = strtoull(v, NULL, 10); i++; }
         else if (!strcmp(a, "--native"))         native = true;
+        else if (!strcmp(a, "--wav") && v)        { wav_path = v; i++; }
         else if (!strcmp(a, "--screenshot") && v) {
             char *colon = strchr(v, ':');
             if (!colon || nshots == MAX_SHOTS) { fprintf(stderr, "nmd-hybrid: bad --screenshot '%s' (N:FILE)\n", v); return 2; }
@@ -98,7 +99,8 @@ int nmd_hybrid_main(int argc, char **argv, const nmd_game *game)
     if (!rom_path || !frames || !idle || !state_in != !entry) {
         fprintf(stderr, "usage: nmd-hybrid ROM --frames N --idle START:END [--sym FILE] [--input FILE] "
                         "[--trace FILE] [--state-out FILE] [--max-cycles N] [--rom-writes ignore|fatal] "
-                        "[--screenshot N:FILE.png]... [--region jp|us|eu] [--native] [--state FILE --pc ADDR]\n");
+                        "[--screenshot N:FILE.png]... [--region jp|us|eu] [--native] [--state FILE --pc ADDR] "
+                        "[--wav FILE]\n");
         return 2;
     }
 
@@ -131,6 +133,7 @@ int nmd_hybrid_main(int argc, char **argv, const nmd_game *game)
     nmd_null_host host = { .script = { pads[0], pads[1] }, .script_len = { npads, npads } };
     nmd_config cfg = { .video = video, .overseas = overseas, .host = nmd_null_host_make(&host), .rom_writes = rom_writes,
                        .no_render = nshots == 0 };      /* draw only for screenshots */
+    if (wav_path && !nmd_null_host_wav_open(&host, &cfg.host, wav_path)) { perror(wav_path); return 2; }
     null_present = cfg.host.present_frame;
     cfg.host.present_frame = present;
     if (!nmd_init(&cfg, game, rom, rom_size)) return 2;
@@ -166,6 +169,7 @@ int nmd_hybrid_main(int argc, char **argv, const nmd_game *game)
     printf("%s: %llu frames, %zu routine(s) in C\n", game->name, (unsigned long long)done, game->routine_count);
     nmd_rom_writes_report(stdout, "nmd-hybrid");
     nmd_shutdown();
+    if (!nmd_null_host_wav_close(&host)) { perror(wav_path); return 2; }
     free(rom);
     free(pads[0]);
     free(pads[1]);

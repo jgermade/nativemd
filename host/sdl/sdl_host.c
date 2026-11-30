@@ -11,6 +11,13 @@
  * waits excluded) show in the title; with Caps Lock on, a HUD drawn at the window's
  * resolution (Inter, antialiased: hud_text.c) shows them with the region and
  * rate, VSync, the display's refresh, pause / fast forward. The capacity is printed at exit.
+ *
+ * Sound: the engine's samples (48 kHz stereo) go to an SDL audio queue kept about 50 ms
+ * deep. The video pacing and the sound card's clock differ slightly, so each frame's
+ * samples are stretched or squeezed by up to 0.5 % (linear) toward that depth, which no
+ * one hears; a queue that ran dry is refilled with that much silence, and one far too
+ * deep (after a hitch) is dropped. Nothing is queued while paused or fast-forwarding;
+ * M mutes.
  */
 #include <math.h>
 #include <stdio.h>
@@ -43,7 +50,16 @@ struct nmd_sdl {
     uint64_t            frames_total;
     double              capacity;    /* frames per second the machine could run */
     hud_font           *font;        /* the HUD's text at its current size */
+    SDL_AudioDeviceID   audio;       /* 0: no sound */
+    unsigned            audio_rate;
+    bool                muted;
+    int16_t            *abuf;        /* a frame's samples after rate control */
+    size_t              abuf_cap;
 };
+
+#define AUDIO_RATE     48000
+#define AUDIO_DEPTH_S  0.05          /* queue depth aimed at */
+#define AUDIO_MAX_ADJ  0.005         /* most a frame's samples are stretched or squeezed */
 
 /* ---- The HUD (Caps Lock on): Inter text drawn at the window's resolution over the picture -- */
 static void draw_hud(nmd_sdl *s)
@@ -164,6 +180,10 @@ static void handle_events(nmd_sdl *s)
                      (e.key.keysym.mod & (KMOD_ALT | KMOD_GUI)))
                 toggle_fullscreen(s);                   /* Alt+Enter (Cmd+Enter on macOS) */
             else if (e.key.keysym.sym == SDLK_p) s->paused = !s->paused;
+            else if (e.key.keysym.sym == SDLK_m) {
+                s->muted = !s->muted;
+                if (s->audio && s->muted) SDL_ClearQueuedAudio(s->audio);
+            }
             else if (e.key.keysym.sym == SDLK_v) { s->vsync = !s->vsync; update_vsync(s); }
             break;
         case SDL_CONTROLLERDEVICEADDED: open_first_pad(s); break;
@@ -239,6 +259,57 @@ static void pace(nmd_sdl *s, const uint32_t *argb, int width, int height)
         uint64_t left_ms = (s->next - now) * 1000 / freq;
         if (left_ms > 2) SDL_Delay((uint32_t)(left_ms - 1));
     }
+}
+
+static void push_audio(void *user, const int16_t *in, size_t frames)
+{
+    nmd_sdl *s = user;
+    if (!s->audio || s->fast_forward || s->paused || s->muted || frames == 0) return;
+    double depth = s->audio_rate * AUDIO_DEPTH_S;
+    double queued = SDL_GetQueuedAudioSize(s->audio) / 4.0;
+    if (queued > 4 * depth) { SDL_ClearQueuedAudio(s->audio); queued = 0; }
+    if (queued == 0) {                                  /* ran dry (or starting): that much silence */
+        size_t n = (size_t)depth;
+        int16_t *z = calloc(n * 2, sizeof *z);
+        if (z) { SDL_QueueAudio(s->audio, z, (uint32_t)(n * 4)); free(z); }
+        queued = (double)n;
+    }
+    double adj = (depth - queued) / depth * AUDIO_MAX_ADJ;
+    if (adj > AUDIO_MAX_ADJ) adj = AUDIO_MAX_ADJ;
+    if (adj < -AUDIO_MAX_ADJ) adj = -AUDIO_MAX_ADJ;
+    size_t out = (size_t)lround((double)frames * (1.0 + adj));
+    if (out < 1) out = 1;
+    if (out > s->abuf_cap) {
+        int16_t *b = realloc(s->abuf, out * 2 * sizeof *b);
+        if (!b) return;
+        s->abuf = b;
+        s->abuf_cap = out;
+    }
+    for (size_t i = 0; i < out; i++) {                 /* linear, end to end */
+        double pos = out > 1 ? (double)i * (double)(frames - 1) / (double)(out - 1) : 0;
+        size_t j = (size_t)pos;
+        double f = pos - (double)j;
+        size_t k = j + 1 < frames ? j + 1 : j;
+        for (int c = 0; c < 2; c++)
+            s->abuf[i * 2 + c] = (int16_t)lround(in[j * 2 + c] * (1 - f) + in[k * 2 + c] * f);
+    }
+    SDL_QueueAudio(s->audio, s->abuf, (uint32_t)(out * 4));
+}
+
+static void open_audio(nmd_sdl *s)
+{
+    if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) {
+        fprintf(stderr, "nativemd: no sound (SDL audio: %s)\n", SDL_GetError());
+        return;
+    }
+    SDL_AudioSpec want = { .freq = AUDIO_RATE, .format = AUDIO_S16SYS, .channels = 2, .samples = 512 }, have;
+    s->audio = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
+    if (!s->audio) {
+        fprintf(stderr, "nativemd: no sound (%s)\n", SDL_GetError());
+        return;
+    }
+    s->audio_rate = (unsigned)have.freq;
+    SDL_PauseAudioDevice(s->audio, 0);
 }
 
 static uint16_t poll_pad(void *user, int port, uint64_t frame)
@@ -325,12 +396,14 @@ nmd_sdl *nmd_sdl_open(const char *title, const char *region, int scale, bool ful
     update_vsync(s);
     if (fullscreen) toggle_fullscreen(s);
     open_first_pad(s);
+    open_audio(s);
     return s;
 }
 
 nmd_host nmd_sdl_host(nmd_sdl *s)
 {
-    nmd_host h = { .user = s, .time_us = time_us, .present_frame = present, .poll_pad = poll_pad };
+    nmd_host h = { .user = s, .time_us = time_us, .present_frame = present, .poll_pad = poll_pad,
+                   .push_audio = push_audio, .audio_rate = s->audio ? s->audio_rate : AUDIO_RATE };
     return h;
 }
 
@@ -345,6 +418,8 @@ void nmd_sdl_close(nmd_sdl *s)
                 (double)s->frames_total * (double)SDL_GetPerformanceFrequency() / (double)s->work_total,
                 (double)s->frames_total * (double)SDL_GetPerformanceFrequency() / (double)s->work_total * s->frame_s);
     if (s->pad) SDL_GameControllerClose(s->pad);
+    if (s->audio) SDL_CloseAudioDevice(s->audio);
+    free(s->abuf);
     hud_font_free(s->font);
     if (s->texture) SDL_DestroyTexture(s->texture);
     if (s->renderer) SDL_DestroyRenderer(s->renderer);

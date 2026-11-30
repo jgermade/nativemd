@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(nativemd VERSION 0.1.0 LANGUAGES C)
+project(nativemd VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -28,11 +28,35 @@ add_library(nativemd
     src/trace.c
     src/vdp.c
     src/render.c
+    src/psg.c
+    src/sound.c
+    src/ym2612.cpp
     src/z80.c
 )
 target_include_directories(nativemd PUBLIC include)
 target_compile_options(nativemd PRIVATE ${NMD_WARNINGS})
 target_compile_definitions(nativemd PRIVATE _POSIX_C_SOURCE=200809L)
+target_link_libraries(nativemd PRIVATE ymfm m)
+
+# --- ymfm (BSD-3-Clause, third_party/ymfm): the YM2612's synthesis -------------
+
+add_library(ymfm STATIC
+    third_party/ymfm/src/ymfm_opn.cpp
+    third_party/ymfm/src/ymfm_ssg.cpp
+    third_party/ymfm/src/ymfm_adpcm.cpp)
+target_include_directories(ymfm SYSTEM PUBLIC third_party/ymfm/src)
+set_target_properties(ymfm PROPERTIES CXX_STANDARD 14 CXX_STANDARD_REQUIRED ON
+                      POSITION_INDEPENDENT_CODE ON)
+target_compile_options(ymfm PRIVATE -w)
+# A client project that enables only C links with the C linker: give it the C++ runtime.
+if(NOT CMAKE_VERSION VERSION_LESS 3.18)
+    if(APPLE)
+        set(NMD_CXX_RUNTIME c++)
+    else()
+        set(NMD_CXX_RUNTIME stdc++)
+    endif()
+    target_link_libraries(nativemd INTERFACE "$<$<LINK_LANGUAGE:C>:${NMD_CXX_RUNTIME}>")
+endif()
 
 # --- Musashi (MIT, third_party/musashi; used only by the oracle and tools) ----
 
@@ -138,6 +162,10 @@ if(NMD_BUILD_TESTS)
     target_link_libraries(test_render PRIVATE nativemd)
     target_compile_options(test_render PRIVATE ${NMD_WARNINGS})
     add_test(NAME render COMMAND test_render)
+    add_executable(test_sound tests/test_sound.c)
+    target_link_libraries(test_sound PRIVATE nativemd m)
+    target_compile_options(test_sound PRIVATE ${NMD_WARNINGS})
+    add_test(NAME sound COMMAND test_sound WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
     set(HELLO_DIR ${CMAKE_CURRENT_SOURCE_DIR}/tests/hello)
     set(OUT ${CMAKE_CURRENT_BINARY_DIR})

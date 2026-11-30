@@ -68,9 +68,17 @@ typedef struct nmd_routine {
     const char    *name;
 } nmd_routine;
 
+/* One entry of the game's Z80 routine table (z80.h): a Z80 address and its C. */
+typedef struct nmd_z80_routine {
+    uint16_t        addr;
+    void          (*fn)(void);
+    const char     *name;
+} nmd_z80_routine;
+
 /*
  * What a game links in: its name, its routine table (which must contain the
- * reset PC and every interrupt handler it enables) and optional chips.
+ * reset PC and every interrupt handler it enables) and optional chips; its Z80
+ * program's routine table (the entry at 0000 and, with interrupts, 0038), if any.
  * The ROM image itself is supplied by the user at run time (never shipped).
  */
 typedef struct nmd_game {
@@ -80,6 +88,8 @@ typedef struct nmd_game {
     const nmd_chip    *chips;
     size_t             chip_count;
     nmd_mapper         mapper;
+    const nmd_z80_routine *z80_routines;
+    size_t             z80_routine_count;
 } nmd_game;
 
 /* Parse the header of a ROM image. Returns false if the image is too small. */
