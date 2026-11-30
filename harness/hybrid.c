@@ -58,6 +58,7 @@ int nmd_hybrid_main(int argc, char **argv, const nmd_game *game)
     int nsyms = 0;
     uint64_t frames = 0, max_cycles = 0;
     bool native = false;                                /* --native: no oracle, missing C is fatal */
+    bool no_c = false;                                  /* --no-c: no 68000 C (Z80 program and chips stay) */
     nmd_rom_writes rom_writes = NMD_ROM_WRITES_IGNORE;
     nmd_video video = NMD_VIDEO_NTSC;
     bool overseas = false;
@@ -76,6 +77,7 @@ int nmd_hybrid_main(int argc, char **argv, const nmd_game *game)
         else if (!strcmp(a, "--pc") && v)         { entry = v; i++; }
         else if (!strcmp(a, "--max-cycles") && v) { max_cycles = strtoull(v, NULL, 10); i++; }
         else if (!strcmp(a, "--native"))         native = true;
+        else if (!strcmp(a, "--no-c"))           no_c = true;
         else if (!strcmp(a, "--wav") && v)        { wav_path = v; i++; }
         else if (!strcmp(a, "--screenshot") && v) {
             char *colon = strchr(v, ':');
@@ -100,7 +102,7 @@ int nmd_hybrid_main(int argc, char **argv, const nmd_game *game)
         fprintf(stderr, "usage: nmd-hybrid ROM --frames N --idle START:END [--sym FILE] [--input FILE] "
                         "[--trace FILE] [--state-out FILE] [--max-cycles N] [--rom-writes ignore|fatal] "
                         "[--screenshot N:FILE.png]... [--region jp|us|eu] [--native] [--state FILE --pc ADDR] "
-                        "[--wav FILE]\n");
+                        "[--wav FILE] [--no-c]\n");
         return 2;
     }
 
@@ -136,6 +138,14 @@ int nmd_hybrid_main(int argc, char **argv, const nmd_game *game)
     if (wav_path && !nmd_null_host_wav_open(&host, &cfg.host, wav_path)) { perror(wav_path); return 2; }
     null_present = cfg.host.present_frame;
     cfg.host.present_frame = present;
+    nmd_game without_c;                                 /* --no-c: the reference run for the C */
+    if (no_c) {
+        without_c = *game;
+        without_c.routines = NULL;
+        without_c.routine_count = 0;
+        game = &without_c;
+    }
+    if (no_c && native) { fprintf(stderr, "nmd-hybrid: --no-c and --native exclude each other\n"); return 2; }
     if (!nmd_init(&cfg, game, rom, rom_size)) return 2;
     nmd_set_fatal_handler(fatal_handler);
 
