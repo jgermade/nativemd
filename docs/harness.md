@@ -228,16 +228,36 @@ check: `refemu CORE ROM FRAMES /dev/null -`).
 `tools/refemu/sndcmp.py` (Python with numpy) measures and compares WAV files: `levels`
 (RMS per window), `pitch`, `bands` (energy per octave band, two files), `compare` (aligns
 two files on their envelopes and gives the correlation of their log spectrograms; with a
-threshold, exit status 1 below it). What is compared (2026-11-30):
+threshold, exit status 1 below it), `rom-check` (a test ROM's segments against reference
+machines, with thresholds; exit status 1 if one fails).
 
-- **Test ROM** (`test-roms/sound`, with the client's test ROMs): one second each of an FM
-  sine, a PSG tone, PSG noise and a DAC square. Pitch matches Genesis Plus GX and BlastEm to
-  0.01 Hz; the FM : DAC level ratio matches both; the PSG level is set between theirs (the
-  two cores differ by a factor of 1.2 there).
+`rom-check`'s checks, per segment (times are the same in every file):
+
+| Check | Passes when |
+|---|---|
+| `l` level | the RMS, relative to the machine's own level on a normalising segment (`--norm`: the machines' overall gains differ by 1.5x), is within the references' range widened by 15 % either way; where the references are silent, below 50 |
+| `p` pitch | the strongest frequency is within 0.1 Hz of every reference's |
+| `s` spectral shape | the energy in sixth-octave bands from 100 Hz to 8 kHz, overall level removed, is within 3 dB RMS of the nearest reference (or within the references' own distance, if larger: periodic noise aliases differently at each output rate) |
+| `e` envelope | the RMS every 10 ms correlates >= 0.95 with every reference's, aligned by up to 0.1 s |
+
+Thresholds were set from the references against each other and checked by mutation: a PSG
+1.7x too loud fails four level checks, a wrong noise tap fails the noise's shape (6 dB off),
+the 68000 and the Z80 sharing the YM2612's latch fails the full-run check below.
+
+What is compared (the client's check.sh runs both, ~10 s):
+
+- **Test ROM** (`test-roms/sound`, with the client's test ROMs; `test-roms/sound.sh`):
+  silence, an FM sine, a PSG tone, PSG white noise, a DAC square, an FM timbre (algorithm 4,
+  feedback), an FM envelope, a PSG chord at three attenuations, PSG periodic noise. On
+  2026-11-30 every check passes: pitch identical to 0.01 Hz, shapes within 0.3-0.5 dB of
+  Genesis Plus GX, envelope r 0.999-1.000, levels inside the cores' range.
 - **Full runs**: log spectrograms (20 ms hops, 128 bands up to 8 kHz) aligned on their
-  envelopes; the correlation of the aligned spectrograms. Sonic 1's title music: 0.87-0.93
-  against either core, which agree with each other at 0.945. Timing differs where the
-  contract has no lag frames (the hardware takes longer to load the title screen).
+  envelopes; the correlation of the aligned spectrograms. Sonic 1's title music (8 s):
+  0.87 against either core (threshold 0.82), which agree with each other at 0.945. Only
+  that stretch compares: the hardware's lag frames (outside the contract) put the title
+  screen ~3 s later and the attract demos at other times still. The oracle's full runs,
+  which keep the hardware's timing, stay aligned with the cores (offset 0.18 s) all along,
+  so the drift is the contract's timing, not the sound.
 
 ## Reference emulators
 
