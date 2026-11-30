@@ -8,6 +8,25 @@
   sndcmp.py compare A B START LEN [MIN_R]  align B to A's window [START, START+LEN) by
                                            their envelopes; correlation of the aligned log
                                            spectrograms. With MIN_R: exit 1 below it.
+  sndcmp.py rom-check A REF... [--norm NAME] -s NAME:START:LEN:CHECKS ...
+                                           A (nativemd) against reference machines on the
+                                           segments of a test ROM (times in seconds, the
+                                           same in every file). CHECKS, letters:
+                                           l  level (RMS) within the references' range,
+                                              widened by LEVEL_MARGIN either way; with
+                                              --norm, relative to each machine's level on
+                                              that segment; where the references are
+                                              silent, below SILENCE_RMS
+                                           p  pitch within PITCH_HZ of every reference
+                                           s  spectral shape: energy in sixth-octave bands
+                                              (100 Hz-8 kHz), overall level removed, within
+                                              SHAPE_DB (RMS over the bands; or of how far
+                                              apart the references are, if more) of the
+                                              nearest reference
+                                           e  envelope (RMS every 10 ms) correlates
+                                              >= ENVELOPE_R with every reference, after
+                                              aligning by up to 0.1 s
+                                           Prints each value; exit 1 if any check fails.
 
 Spectrograms: mono, 2048-point frames every 20 ms, 128 bands from 0 to 8 kHz, log10 of the
 energy (+1000). Files of different rates compare as they are (bands are in Hz).
@@ -112,6 +131,127 @@ def compare(pa, pb, start, length, min_r=None):
         sys.exit(1)
 
 
+LEVEL_MARGIN = 1.15
+SILENCE_RMS = 50
+PITCH_HZ = 0.1
+SHAPE_DB = 3.0
+ENVELOPE_R = 0.95
+
+
+def segment(path, start, length):
+    rate, a = load(path)
+    return rate, a[int(start * rate):int((start + length) * rate)].mean(axis=1)
+
+
+def peak_hz(rate, seg):
+    n = len(seg)
+    m = np.abs(np.fft.rfft(seg * np.hanning(n), n * 8))
+    return np.fft.rfftfreq(n * 8, 1 / rate)[np.argmax(m)]
+
+
+def shape(rate, seg):
+    n = 16384
+    acc, k = 0, 0
+    for i in range(0, len(seg) - n, n // 2):
+        acc = acc + np.abs(np.fft.rfft(seg[i:i + n] * np.hanning(n))) ** 2
+        k += 1
+    f = np.fft.rfftfreq(n, 1 / rate)
+    edges = 100 * 2 ** (np.arange(0, 6 * np.log2(8000 / 100) + 1) / 6)
+    return np.array([10 * np.log10(acc[(f >= lo) & (f < hi)].sum() / (n * n) + 1e-3)
+                     for lo, hi in zip(edges, edges[1:])])
+
+
+def shape_db(ha, hb):
+    """RMS difference of two band spectra in dB, their overall level difference removed,
+    over the bands where either has energy within 40 dB of its peak."""
+    keep = (ha > ha.max() - 40) | (hb > hb.max() - 40)
+    d = ha[keep] - hb[keep]
+    return float(np.sqrt(np.mean((d - d.mean()) ** 2)))
+
+
+def envelope(rate, seg, hop=0.01):
+    h = int(rate * hop)
+    return np.array([seg[i:i + h].std() for i in range(0, len(seg) - h + 1, h)])
+
+
+def best_envelope_r(ea, eb, max_shift=10):
+    best = -2.0
+    for s in range(-max_shift, max_shift + 1):
+        a = ea[max(0, s):len(ea) + min(0, s)]
+        b = eb[max(0, -s):len(eb) + min(0, -s)]
+        n = min(len(a), len(b))
+        if n > 2 and a[:n].std() > 0 and b[:n].std() > 0:
+            best = max(best, np.corrcoef(a[:n], b[:n])[0, 1])
+    return best
+
+
+def rom_check(args):
+    files, segs, norm = [], [], None
+    i = 0
+    while i < len(args):
+        if args[i] == '--norm' and i + 1 < len(args):
+            norm = args[i + 1]
+            i += 2
+        elif args[i] == '-s' and i + 1 < len(args):
+            name, start, length, checks = args[i + 1].split(':')
+            segs.append((name, float(start), float(length), checks))
+            i += 2
+        else:
+            files.append(args[i])
+            i += 1
+    if len(files) < 2 or not segs:
+        sys.exit(__doc__)
+    a, refs = files[0], files[1:]
+    failed = 0
+
+    def report(ok, text):
+        nonlocal failed
+        failed += not ok
+        print(('  ok    ' if ok else '  FAIL  ') + text)
+
+    # Levels relative to each machine's level on the --norm segment (machines differ in
+    # overall gain; what is compared is the balance between sources).
+    scale = [1.0] * len(files)
+    if norm:
+        ns = [x for x in segs if x[0] == norm]
+        if not ns:
+            sys.exit(f'--norm {norm}: no such segment')
+        _, st, ln, _ = ns[0]
+        scale = [segment(f, st, ln)[1].std() for f in files]
+        print(f'levels relative to {norm} (= 1000 on each machine)')
+    for name, start, length, checks in segs:
+        print(f'{name} ({start:g}-{start + length:g} s)')
+        ra, sa = segment(a, start, length)
+        rs = [segment(r, start, length) for r in refs]
+        if 'l' in checks:
+            la = sa.std() * 1000 / scale[0] if norm else sa.std()
+            lr = [s.std() * 1000 / scale[k + 1] if norm else s.std() for k, (_, s) in enumerate(rs)]
+            if max(lr) < SILENCE_RMS * (1000 / min(scale) if norm else 1):
+                report(sa.std() < SILENCE_RMS, f'silence: rms {sa.std():.0f} (< {SILENCE_RMS})')
+            else:
+                lo, hi = min(lr) / LEVEL_MARGIN, max(lr) * LEVEL_MARGIN
+                report(lo <= la <= hi, f'level {la:.0f}, references {" ".join(f"{x:.0f}" for x in lr)} '
+                                       f'(range {lo:.0f}-{hi:.0f})')
+        if 'p' in checks:
+            pa, pr = peak_hz(ra, sa), [peak_hz(r, s) for r, s in rs]
+            report(all(abs(pa - p) <= PITCH_HZ for p in pr),
+                   f'pitch {pa:.2f} Hz, references {" ".join(f"{p:.2f}" for p in pr)}')
+        if 's' in checks:
+            ha = shape(ra, sa)
+            hr = [shape(r, s) for r, s in rs]
+            dr = [shape_db(ha, h) for h in hr]
+            spread = max([shape_db(x, y) for k, x in enumerate(hr) for y in hr[k + 1:]], default=0.0)
+            tol = max(SHAPE_DB, spread)
+            report(min(dr) <= tol, f'spectral shape: {" ".join(f"{d:.1f}" for d in dr)} dB from the references, '
+                                   f'which are {spread:.1f} apart (<= {tol:.1f} from the nearest)')
+        if 'e' in checks:
+            ea = envelope(ra, sa)
+            cr = [best_envelope_r(ea, envelope(r, s)) for r, s in rs]
+            report(min(cr) >= ENVELOPE_R, f'envelope r {" ".join(f"{c:.3f}" for c in cr)} (>= {ENVELOPE_R})')
+    print('rom-check: ' + ('all pass' if not failed else f'{failed} check(s) FAIL'))
+    sys.exit(1 if failed else 0)
+
+
 def main(argv):
     if len(argv) < 3:
         sys.exit(__doc__)
@@ -122,6 +262,8 @@ def main(argv):
         pitch(args[0], float(args[1]), float(args[2]))
     elif cmd == 'bands' and len(args) == 5:
         bands(args[0], args[1], float(args[2]), float(args[3]), float(args[4]))
+    elif cmd == 'rom-check':
+        rom_check(args)
     elif cmd == 'compare' and len(args) in (4, 5):
         compare(args[0], args[1], float(args[2]), float(args[3]),
                 float(args[4]) if len(args) == 5 else None)
