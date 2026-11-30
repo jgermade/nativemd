@@ -4,7 +4,9 @@
 #
 # Usage: tools/up.sh [VERSION]   (make up INTERNAL=VERSION)
 #   VERSION  main (default) | latest (highest vX.Y.Z tag) | vX.Y.Z | same (the branch this
-#            nativemd checkout is on) | any other branch name of nativemd-internal
+#            nativemd checkout is on) | any other branch name of nativemd-internal;
+#            git:VERSION (e.g. git:same): the same, over SSH (git@github.com:...), for
+#            accounts whose git has no HTTPS credentials for the private repository
 # Environment: INTERNAL_REPO (clone URL), INTERNAL_DIR (default ./internal),
 #              UP_ARGS (extra s1-play options, e.g. "--scale 4 --fullscreen").
 # The clone in INTERNAL_DIR is yours to edit: with local changes it is not switched or
@@ -13,6 +15,10 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 VERSION="${1:-main}"
 REPO="${INTERNAL_REPO:-https://github.com/jgermade/nativemd-internal.git}"
+case "$VERSION" in
+    git:*) VERSION="${VERSION#git:}"; VERSION="${VERSION:-main}"
+           REPO="${INTERNAL_REPO:-git@github.com:jgermade/nativemd-internal.git}"; SSH=1;;
+esac
 DIR="${INTERNAL_DIR:-$ROOT/internal}"
 case "$DIR" in /*) ;; *) DIR="$ROOT/$DIR";; esac
 
@@ -36,6 +42,11 @@ esac
 if [ ! -d "$DIR/.git" ]; then
     echo "up: cloning $REPO into $DIR"
     git clone --quiet "$REPO" "$DIR"
+fi
+# git:VERSION on a clone made over HTTPS: its origin moves to the SSH URL.
+if [ -n "${SSH:-}" ] && [ "$(git -C "$DIR" remote get-url origin)" != "$REPO" ]; then
+    echo "up: origin of $DIR set to $REPO"
+    git -C "$DIR" remote set-url origin "$REPO"
 fi
 git -C "$DIR" fetch --quiet --tags origin
 if [ -n "$(git -C "$DIR" status --porcelain --untracked-files=no)" ]; then
