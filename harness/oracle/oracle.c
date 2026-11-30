@@ -681,9 +681,10 @@ static bool run_routine(uint32_t addr, bool irq, uint64_t max_cycles, bool diver
         }
     }
     regs_to_engine();
-    /* A handler's original code as long as a frame or more: the time it takes, as
-     * stall_cycles declares it in C (an interrupt handler's busy wait). */
-    if (irq && divert) nmd_stall(handler_cycles);
+    /* A handler's original code as long as a whole frame or more: the time it takes, as
+     * stall_cycles declares it in C (an interrupt handler's busy wait). Shorter handlers
+     * are ordinary ones and take no time, as their C does. */
+    if (irq && divert && handler_cycles * 7u >= sound_frame_clocks()) nmd_stall(handler_cycles);
 
     if (irq) irq_depth--;
     divert_to_c = outer_divert;

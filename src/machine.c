@@ -137,7 +137,10 @@ static void hint_masked(void) {}
 
 void nmd_stall(uint64_t cycles)
 {
-    uint64_t frames = cycles * 7u / sound_frame_clocks();
+    /* Rounded to the nearest frame: the C declares a loop's cycles, a harness a whole handler's
+     * (the loop and a little more), and the two must give the same count. */
+    uint64_t frame = sound_frame_clocks();
+    uint64_t frames = (cycles * 7u + frame / 2) / frame;
     if (!frames) return;
     if (nmd_trace_enabled())
         nmd_trace_comment("stall %llu cycles: %llu frame(s)", (unsigned long long)cycles,

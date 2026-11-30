@@ -126,10 +126,12 @@ repository ships ROMs or game assets.
   that spins with VINT masked (a delay loop inside an interrupt handler) freezes the whole
   game on hardware while the Z80 and the sound go on, and what is heard depends on it.
   The C declares the loop's cycles with `stall_cycles(cycles)` (fatal with the mask below
-  6); floor(cycles / cycles per frame) frames then pass with no game code and no
+  6); cycles / cycles per frame, rounded to the nearest, frames then pass with no game code and no
   interrupts, the display, Z80 and sound running. The oracle's hybrid mode does the same
-  for an original interrupt handler that runs that long, so runs with and without the C
-  stay frame for frame alike.
+  for an original interrupt handler that runs a whole frame or longer, so runs with and
+  without the C stay frame for frame alike (rounding, not truncating: the handler's count
+  includes a little work besides the loop; Sonic 1's PAL "SEGA" wait is 107.998 frames in
+  C and 108.006 as a whole handler).
 
 ### VDP timing
 
