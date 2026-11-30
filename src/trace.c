@@ -8,14 +8,22 @@
 
 static FILE *trace_file;
 
-/* Poll collapsing (docs/trace-format.md, "Poll reads"). */
-static bool          poll_active, poll_have_last;
-static nmd_trace_line poll_last;
+/*
+ * Poll collapsing (docs/trace-format.md, "Poll reads"), one state per bus: the 68000's and
+ * the Z80's waits interleave frame by frame and must not reset each other's.
+ */
+static bool           poll_active[2], poll_have_last[2];
+static nmd_trace_line poll_last[2];
 
-void nmd_trace_poll_begin(void) { poll_active = true; poll_have_last = false; }
-void nmd_trace_poll_pause(void) { poll_active = false; }
-void nmd_trace_poll_resume(void) { poll_active = true; }
-void nmd_trace_poll_end(void)   { poll_active = false; poll_have_last = false; }
+void nmd_trace_poll_begin_bus(nmd_trace_bus b)  { poll_active[b] = true; poll_have_last[b] = false; }
+void nmd_trace_poll_pause_bus(nmd_trace_bus b)  { poll_active[b] = false; }
+void nmd_trace_poll_resume_bus(nmd_trace_bus b) { poll_active[b] = true; }
+void nmd_trace_poll_end_bus(nmd_trace_bus b)    { poll_active[b] = false; poll_have_last[b] = false; }
+bool nmd_trace_poll_active_bus(nmd_trace_bus b)  { return poll_active[b]; }
+void nmd_trace_poll_begin(void)  { nmd_trace_poll_begin_bus(NMD_TRACE_M68K); }
+void nmd_trace_poll_pause(void)  { nmd_trace_poll_pause_bus(NMD_TRACE_M68K); }
+void nmd_trace_poll_resume(void) { nmd_trace_poll_resume_bus(NMD_TRACE_M68K); }
+void nmd_trace_poll_end(void)    { nmd_trace_poll_end_bus(NMD_TRACE_M68K); }
 
 void nmd_trace_open(FILE *f) { trace_file = f; }
 bool nmd_trace_enabled(void) { return trace_file != NULL; }
@@ -27,14 +35,15 @@ uint32_t nmd_trace_c_stack(void) { return c_stack_top; }
 void nmd_trace_access(nmd_trace_bus bus, bool write, unsigned bits, uint32_t addr, uint32_t value)
 {
     if (!trace_file) return;
-    if (poll_active && !write) {
-        if (poll_have_last && poll_last.bus == bus && poll_last.bits == bits &&
-            poll_last.addr == addr && poll_last.value == value) return;
-        poll_last.bus = bus;
-        poll_last.bits = bits;
-        poll_last.addr = addr;
-        poll_last.value = value;
-        poll_have_last = true;
+    unsigned b = bus == NMD_TRACE_Z80 ? 1u : 0u;
+    if (poll_active[b] && !write) {
+        nmd_trace_line *l = &poll_last[b];
+        if (poll_have_last[b] && l->bits == bits && l->addr == addr && l->value == value) return;
+        l->bus = bus;
+        l->bits = bits;
+        l->addr = addr;
+        l->value = value;
+        poll_have_last[b] = true;
     }
     const char *prefix = bus == NMD_TRACE_Z80 ? "Z" : "";
     const char *arrow  = write ? "<-" : "->";

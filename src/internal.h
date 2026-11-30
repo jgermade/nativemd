@@ -126,6 +126,12 @@ void nmd_trace_poll_begin(void);
 void nmd_trace_poll_pause(void);  /* around interrupt handlers */
 void nmd_trace_poll_resume(void);
 void nmd_trace_poll_end(void);
+/* The same per bus (the functions above are the 68000's). */
+void nmd_trace_poll_begin_bus(nmd_trace_bus b);
+void nmd_trace_poll_pause_bus(nmd_trace_bus b);
+void nmd_trace_poll_resume_bus(nmd_trace_bus b);
+void nmd_trace_poll_end_bus(nmd_trace_bus b);
+bool nmd_trace_poll_active_bus(nmd_trace_bus b);
 
 /* vdp.c */
 void     vdp_reset(void);

@@ -207,8 +207,11 @@ static void yield_frame(uint32_t clock)
     if (Z80.iff1 && Z80.im == 1) {
         z80_regs saved = Z80;
         Z80.iff1 = Z80.iff2 = false;
+        bool polling = nmd_trace_poll_active_bus(NMD_TRACE_Z80);
+        if (polling) nmd_trace_poll_pause_bus(NMD_TRACE_Z80);   /* the handler's reads are not polls */
         if (nmd_trace_enabled()) nmd_trace_comment("z80 irq");
         z80_call_routine(0x0038);
+        if (polling) nmd_trace_poll_resume_bus(NMD_TRACE_Z80);
         Z80 = saved;                              /* EI; RETI */
     }
 }
@@ -226,13 +229,9 @@ unsigned z80_cycles(void) { return Z.clock / 15u; }
 void z80_wait_until(bool (*cond)(void *user), void *user)
 {
     if (!in_z80) nmd_fatal("z80_wait_until called outside the Z80 program");
-    nmd_trace_poll_begin();
-    while (!cond(user)) {
-        nmd_trace_poll_pause();
-        z80_delay(Z80_POLL_CYCLES);
-        nmd_trace_poll_resume();
-    }
-    nmd_trace_poll_end();
+    nmd_trace_poll_begin_bus(NMD_TRACE_Z80);
+    while (!cond(user)) z80_delay(Z80_POLL_CYCLES);   /* the Z80 takes no interrupt in between */
+    nmd_trace_poll_end_bus(NMD_TRACE_Z80);
 }
 
 void z80_wait_vblank(void)
