@@ -248,4 +248,28 @@ if(NMD_BUILD_TESTS)
         set_tests_properties(hello_hybrid_${MODE}_trace hello_hybrid_${MODE}_state
             PROPERTIES DEPENDS "hello_hybrid_${MODE};hello_oracle")
     endforeach()
+
+    # Hybrid from a saved state (--state, --pc): 4 frames from power-on, then 6 more from
+    # the state at WaitLoop. Same trace as the oracle resumed there, same end state as
+    # 10 frames in one run.
+    set(HYB nmd-hybrid ${HELLO_ROM} --sym ${HELLO_SYM} --idle WaitLoop:WaitLoopEnd)
+    add_test(NAME hello_resume_first COMMAND ${HYB} --frames 4 --state-out ${OUT}/resume4.nmds)
+    add_test(NAME hello_resume_whole COMMAND ${HYB} --frames 10 --state-out ${OUT}/resume10.nmds)
+    add_test(NAME hello_resume_hybrid
+        COMMAND ${HYB} --frames 6 --state ${OUT}/resume4.nmds --pc WaitLoop
+                --trace ${OUT}/resume_hybrid.trace --state-out ${OUT}/resume_hybrid.nmds)
+    add_test(NAME hello_resume_oracle
+        COMMAND nmd-oracle ${HELLO_ROM} --sym ${HELLO_SYM} --idle WaitLoop --frames 6
+                --state ${OUT}/resume4.nmds --pc WaitLoop --trace ${OUT}/resume_oracle.trace)
+    add_test(NAME hello_resume_trace
+        COMMAND nmd-tracediff ${OUT}/resume_oracle.trace ${OUT}/resume_hybrid.trace)
+    add_test(NAME hello_resume_state
+        COMMAND nmd-statediff ${OUT}/resume10.nmds ${OUT}/resume_hybrid.nmds)
+    add_test(NAME hello_resume_needs_pc
+        COMMAND ${HYB} --frames 6 --state ${OUT}/resume4.nmds)
+    set_tests_properties(hello_resume_needs_pc PROPERTIES WILL_FAIL TRUE)
+    set_tests_properties(hello_resume_hybrid hello_resume_oracle hello_resume_needs_pc
+        PROPERTIES DEPENDS hello_resume_first)
+    set_tests_properties(hello_resume_trace PROPERTIES DEPENDS "hello_resume_hybrid;hello_resume_oracle")
+    set_tests_properties(hello_resume_state PROPERTIES DEPENDS "hello_resume_hybrid;hello_resume_whole")
 endif()

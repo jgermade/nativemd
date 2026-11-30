@@ -65,6 +65,18 @@ const nmd_cart_info *nmd_cart(void);
 uint64_t nmd_run_frames(uint64_t frames);
 uint64_t nmd_frame_count(void);
 
+/*
+ * Start the game at `pc` instead of the reset vector, with the registers in
+ * M68K as they are (normally from nmd_state_load) rather than reset ones.
+ * Call before the first nmd_run_frames. The routine at `pc` is the game's
+ * main routine: it is not expected to return. Used to resume a saved state
+ * at a point the game's code can be entered from (a main loop, with A7 as
+ * that loop has it).
+ */
+void nmd_set_entry(uint32_t pc);
+/* The address the game's main routine starts at: the reset PC or nmd_set_entry's. */
+uint32_t nmd_entry_pc(void);
+
 /* True once the game's main routine has returned (normally never). */
 bool nmd_game_finished(void);
 

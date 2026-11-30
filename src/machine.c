@@ -83,10 +83,14 @@ bool nmd_init(const nmd_config *cfg, const nmd_game *game, const uint8_t *rom, s
     return true;
 }
 
+/* nmd_set_entry: start there with the registers as they are (0: the reset vector). */
+static uint32_t entry_pc;
+
 void nmd_shutdown(void)
 {
     coro_destroy(game_coro);
     game_coro = NULL;
+    entry_pc = 0;
     free(NMD.rom);
     memset(&NMD, 0, sizeof NMD);
     memset(&M68K, 0, sizeof M68K);
@@ -126,19 +130,33 @@ static void hint_dispatch(void) { (void)take_interrupt(4, HW_VEC_HINT); }
 /* Scheduler                                                                 */
 /* ------------------------------------------------------------------------ */
 
+void nmd_set_entry(uint32_t pc)
+{
+    if (NMD.started) nmd_fatal("nmd_set_entry called after the game has started");
+    entry_pc = pc & 0xFFFFFF;
+}
+
+uint32_t nmd_entry_pc(void)
+{
+    return entry_pc ? entry_pc : be32(NMD.rom + HW_VEC_RESET) & 0xFFFFFF;
+}
+
 static void game_entry(void)
 {
-    uint32_t pc = be32(NMD.rom + HW_VEC_RESET) & 0xFFFFFF;
+    uint32_t pc = nmd_entry_pc();
     nmd_routine_fn fn = find_routine(pc);
     if (fn) nmd_run_c(pc, fn);
-    else if (!nmd_run_missing_routine(pc, false)) nmd_fatal("reset: no C for reset PC %06X", pc);
+    else if (!nmd_run_missing_routine(pc, false))
+        nmd_fatal("%s: no C for %06X", entry_pc ? "entry" : "reset", pc);
 }
 
 static void start_game(void)
 {
-    memset(&M68K, 0, sizeof M68K);
-    M68K.a[7] = be32(NMD.rom + HW_VEC_SSP);
-    M68K.sr = 0x2700;
+    if (!entry_pc) {                    /* reset; an entry keeps the registers it was given */
+        memset(&M68K, 0, sizeof M68K);
+        M68K.a[7] = be32(NMD.rom + HW_VEC_SSP);
+        M68K.sr = 0x2700;
+    }
     game_coro = coro_create(game_entry, GAME_STACK_SIZE);
     if (!game_coro) nmd_fatal("out of memory creating the game coroutine");
     NMD.started = true;
