@@ -4,7 +4,7 @@
 #   make build                   the engine, tools and tests into $(BUILD)
 #   make test                    build, then run the tests
 #   make up [INTERNAL=VERSION]   play the Sonic 1 client built against this checkout
-#                                (VERSION: main (default), latest, vX.Y.Z, same = this branch;
+#                                (VERSION: main (default), latest, vX.Y.Z, same = this branch, or a branch name;
 #                                 UP_ARGS="--scale 4 --fullscreen" for s1-play options)
 #   make clean                   remove $(BUILD)
 

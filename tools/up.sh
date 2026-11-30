@@ -4,7 +4,7 @@
 #
 # Usage: tools/up.sh [VERSION]   (make up INTERNAL=VERSION)
 #   VERSION  main (default) | latest (highest vX.Y.Z tag) | vX.Y.Z | same (the branch this
-#            nativemd checkout is on)
+#            nativemd checkout is on) | any other branch name of nativemd-internal
 # Environment: INTERNAL_REPO (clone URL), INTERNAL_DIR (default ./internal),
 #              UP_ARGS (extra s1-play options, e.g. "--scale 4 --fullscreen").
 # The clone in INTERNAL_DIR is yours to edit: with local changes it is not switched or
@@ -29,7 +29,7 @@ case "$VERSION" in
         [ -n "$REF" ] || { echo "up: INTERNAL=latest, but $REPO has no vX.Y.Z tag yet" >&2; exit 2; }
         KIND=tag;;
     v[0-9]*.[0-9]*.[0-9]*) REF="$VERSION"; KIND=tag;;
-    *) echo "up: INTERNAL must be main, latest, same or vX.Y.Z (got '$VERSION')" >&2; exit 2;;
+    *) REF="$VERSION"; KIND=branch;;               # a branch of nativemd-internal
 esac
 
 # The clone, at that ref (no submodule: this checkout is the engine).
