@@ -34,16 +34,19 @@ flowchart LR
 6. **Incremental migration**: routines without C still run on the oracle, so the hybrid
    game always works. A routine joins the C build only with its suite green. Start with
    leaf routines.
-7. **Z80 / audio**: compare the ordered writes to the YM2612 and PSG.
+7. **Z80 / audio**: compare the ordered writes to the YM2612 and PSG (traces); the sound
+   itself with the reference emulators ("Sound checks").
 8. **Whole game**: scripted input, per-frame dumps of VRAM/CRAM/VSRAM/RAM and image hashes.
 
-## State files (`.nmds`, version 2)
+## State files (`.nmds`, version 3)
 
 Big-endian. The layout is documented at the top of `src/state.c`. Besides CPU registers,
 RAM, VRAM, CRAM, VSRAM, VDP registers and Z80 RAM (version 1), version 2 stores the
 latches a routine can depend on: VDP command/address/pending flags/HINT counter, I/O
 data and control registers and pad state, Z80 bus request/reset/bank, YM2612 address and
-registers, last PSG write. Version-1 files still load (latches at reset values).
+registers, last PSG write; version 3 the PSG's registers. Older files still load (latches
+at reset values, the PSG silent). Applying a state rebuilds the YM2612 and the PSG from
+the registers (envelope phases and counters are not state) and restarts the Z80 program.
 
 In C: `nmd_state_capture` / `nmd_state_apply` (machine ↔ `nmd_state_image`),
 `nmd_state_write` / `nmd_state_read` (image ↔ file), `nmd_state_save` / `nmd_state_load`.
@@ -207,8 +210,34 @@ finds SDL2.
 routine table and idle loop (the Sonic 1 client's `s1-play`). Keys: arrows, A / S / D =
 A / B / C, Z / X / C = X / Y / Z (games see them once `io.c` has the 6-button protocol),
 Enter = Start, Alt+Enter (Cmd+Enter on macOS) = fullscreen, P = pause, Tab (held) = fast
-forward, Caps Lock = HUD, V = VSync, Esc = quit. No sound until the Z80 and sound chips
-exist (milestones 5-6).
+forward, Caps Lock = HUD, V = VSync, M = mute, Esc = quit.
+
+Sound goes to an SDL audio queue (48 kHz) kept about 50 ms deep: each frame's samples are
+stretched or squeezed by at most 0.5 % toward that depth, so the video pacing and the sound
+card's clock never drift apart audibly; a queue that ran dry restarts with that much
+silence. Nothing is queued while paused or fast-forwarding.
+
+## Sound checks
+
+`--wav FILE` on `nmd-hybrid` (and a game's runner) and on `nmd-oracle` writes the sound as a
+16-bit stereo WAV file (48 kHz) through the null host. The oracle's full runs time the
+68000's writes by its cycles; the engine spaces them as the contract says. `refemu` writes a
+reference core's sound with `REFEMU_WAV=FILE` in the environment (MAGIC `-` skips the RAM
+check: `refemu CORE ROM FRAMES /dev/null -`).
+
+`tools/refemu/sndcmp.py` (Python with numpy) measures and compares WAV files: `levels`
+(RMS per window), `pitch`, `bands` (energy per octave band, two files), `compare` (aligns
+two files on their envelopes and gives the correlation of their log spectrograms; with a
+threshold, exit status 1 below it). What is compared (2026-11-30):
+
+- **Test ROM** (`test-roms/sound`, with the client's test ROMs): one second each of an FM
+  sine, a PSG tone, PSG noise and a DAC square. Pitch matches Genesis Plus GX and BlastEm to
+  0.01 Hz; the FM : DAC level ratio matches both; the PSG level is set between theirs (the
+  two cores differ by a factor of 1.2 there).
+- **Full runs**: log spectrograms (20 ms hops, 128 bands up to 8 kHz) aligned on their
+  envelopes; the correlation of the aligned spectrograms. Sonic 1's title music: 0.87-0.93
+  against either core, which agree with each other at 0.945. Timing differs where the
+  contract has no lag frames (the hardware takes longer to load the title screen).
 
 ## Reference emulators
 
@@ -219,8 +248,8 @@ reference emulators:
 
 - `tools/refemu/fetch_cores.sh` fetches Genesis Plus GX and BlastEm (libretro cores, at
   pinned commits) into `work/refemu` and builds them with `refemu`, a minimal libretro
-  runner (ours): it runs a ROM for N frames with no input and dumps the 68000 RAM. No
-  emulator code is part of nativemd.
+  runner (ours): it runs a ROM for N frames with no input and dumps the 68000 RAM (and,
+  with `REFEMU_WAV`, its sound). No emulator code is part of nativemd.
 - `tools/refemu/run.sh TEST_ROMS_DIR` builds the test ROMs, runs each on `nmd-oracle` and
   on both cores, and compares the result blocks (`tools/refemu/results.py`): every check
   must give the contract's expected value on every machine.
@@ -264,4 +293,6 @@ single routine (`VInt`) gives the same trace from the same captured state.
 | Hybrid execution, both directions, idle loop | done |
 | Fuzzing captured states within valid ranges (`nmd-statefuzz`) | done |
 | Scripted input for captures in hybrid runs | to do |
-| Z80 in the oracle | to do |
+| Z80 in the oracle | to do (full runs have no Z80: no DAC) |
+| Sound: YM2612, PSG, Z80 coroutine, host audio, WAV | done (first version) |
+| Sound checks against the reference emulators | `sndcmp.py`, run by hand (test ROM, full runs) |

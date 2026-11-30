@@ -122,6 +122,14 @@ repository ships ROMs or game assets.
   `SR` is lowered. A decompilation must reproduce the original's observable result by hand
   where that matters.
   *(Open: a `wait_line(n)` primitive for main-code raster effects.)*
+- **Busy waits with interrupts masked** are the exception (decided 2026-11-30): a routine
+  that spins with VINT masked (a delay loop inside an interrupt handler) freezes the whole
+  game on hardware while the Z80 and the sound go on, and what is heard depends on it.
+  The C declares the loop's cycles with `stall_cycles(cycles)` (fatal with the mask below
+  6); floor(cycles / cycles per frame) frames then pass with no game code and no
+  interrupts, the display, Z80 and sound running. The oracle's hybrid mode does the same
+  for an original interrupt handler that runs that long, so runs with and without the C
+  stay frame for frame alike.
 
 ### VDP timing
 
@@ -131,15 +139,40 @@ repository ships ROMs or game assets.
   game resumes into the next frame's active display) and while the display is disabled.
 - The H/V counter is coarse: it reflects only the scheduler phase.
 
-## 6. Z80
+## 6. Z80 and sound
 
-The Z80 program is C against `z80.h`, with its own coroutine and clock (milestone 5; the
-access functions exist now, the waits are fatal until then). The 68000 must hold BUSREQ to
-touch Z80 space. The Z80's `8000-FFFF` window maps to the 68000 bus through the serial bank
-register.
+The Z80 program is C against `z80.h`, listed in the game's Z80 routine table
+(`nmd_game.z80_routines`: the entry at `0000`, and `0038` if it enables interrupts). The
+68000 must hold BUSREQ to touch Z80 space. The Z80's `8000-FFFF` window maps to the 68000
+bus through the serial bank register.
 
-Sound verification compares the ordered sequence of writes to the YM2612 and PSG
-(register and value), not audio samples.
+- **Scheduling.** The Z80 runs in its own coroutine, once per frame, after the 68000's frame
+  and VINT, from where its clock stands to the end of the frame. It starts at `0000` when
+  the 68000 releases its reset, and starts over after any reset. It does not run in a frame
+  that ends with the 68000 holding its bus or its reset. A game with no routine for `0000`
+  has a silent, idle Z80.
+- **Time.** Z80 code takes no time except what it declares: `z80_delay(cycles)` (the
+  original's instruction cycles where timing is heard: a sample loop's period),
+  `z80_wait_until` (polling, time passing), `z80_wait_vblank` (to the next frame's start,
+  where the interrupt is taken first if IFF1 is set in IM 1). The 68000's writes to Z80 RAM
+  are seen by the Z80 as made at the start of the frame.
+- **The chips.** YM2612 (ymfm's synthesis) and SN76489 PSG. Writes reach them in time order:
+  the 68000's at the start of the frame, one YM sample (1008 master clocks) apart in program
+  order (no elapsed time of its own, but a key off and a key on still reach the chip as two
+  events); the Z80's at its clock, after the 68000's YM2612 writes (which hold its bus).
+  Status reads give the timer flags (timers run on the chip's clock); the busy flag reads 0.
+- **Output.** The chips run at master / 1008 (53 267 Hz NTSC, 52 781 Hz PAL); FM and PSG are
+  mixed (a full FM sine is about 3.1 times a full PSG square, between the reference
+  emulators' ratios), DC-blocked (the console's output capacitors), resampled to the host's
+  rate and given to `host.push_audio` once per frame.
+- **Busy waits with interrupts masked** (`stall_cycles`, section 5) are the one place where
+  the 68000's time is kept: frames pass with the game frozen and the Z80 and the sound
+  running (Sonic 1 plays its "SEGA" voice that way).
+
+Sound verification compares the ordered sequence of writes to the YM2612 and PSG (register
+and value). Samples are compared with the reference emulators on test ROMs and full runs
+(levels, pitch, spectrograms; `docs/harness.md`, "Sound checks"), with tolerances: the
+synthesis cores differ.
 
 ## 7. Cartridge
 
@@ -152,7 +185,10 @@ read/write callbacks and reset/frame hooks.
 
 - Exact order of the two halves of `MOVE.L` per addressing mode, and of `MOVEM`.
 - `TAS` write-back and word access to 8-bit devices: confirm on the oracle.
-- Whether Z80 space is accessible while the Z80 is held in reset without BUSREQ.
+- Whether Z80 space is accessible while the Z80 is held in reset without BUSREQ. Seen on
+  the reference emulators (2026-11-30): with the Z80 in reset, BUSREQ's grant does not
+  show (bit 0 keeps reading 1); the engine grants at once. Games release the reset before
+  waiting for the grant; a test ROM should settle it on hardware.
 - `wait_line(n)` for raster effects in main code.
 - ~~Project license~~: MIT (decided 2026-11-24). The engine must not include code from
   GPL/AGPL references or from Genesis Plus GX (non-commercial licence).
