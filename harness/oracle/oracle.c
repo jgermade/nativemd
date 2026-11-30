@@ -679,10 +679,11 @@ bool oracle_call(uint32_t addr, bool irq, uint64_t max_cycles)
 static bool hybrid_handler(uint32_t addr, bool is_interrupt)
 {
     if (nmd_trace_enabled()) nmd_trace_comment("c->asm %06X", addr);
-    /* The reset routine never returns: no sentinel, A7 at the initial SSP as on hardware
-     * (a sentinel would shift the stack filter by 4 bytes against the C's). */
+    /* The game's main routine (reset, or nmd_set_entry's) never returns: no sentinel, A7
+     * as given (at the initial SSP for reset, as on hardware; a sentinel would shift the
+     * stack filter by 4 bytes against the C's). */
     bool reset = !is_interrupt && irq_depth == 0 && !reset_started &&
-                 (addr & 0xFFFFFF) == (be32(nmd_rom(NULL) + 4) & 0xFFFFFF);
+                 (addr & 0xFFFFFF) == nmd_entry_pc();
     if (reset) reset_started = true;
     return run_routine(addr, is_interrupt, hybrid_max_cycles, true, !reset);
 }

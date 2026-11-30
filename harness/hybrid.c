@@ -5,6 +5,7 @@
  *
  * Usage: PROGRAM ROM --frames N --idle START:END [--sym FILE] [--input FILE]
  *                   [--trace FILE] [--state-out FILE] [--max-cycles N] [--native]
+ *                   [--state FILE --pc ADDR]
  *
  *   --idle        the game's VBlank wait loop (required: it is where the
  *                 engine runs the rest of the frame)
@@ -14,6 +15,11 @@
  *   --rom-writes  ignore (default; traced and reported at the end) or fatal
  *   --screenshot  N:FILE.png: the picture after N frames (repeatable)
  *   --region      jp (default; Japan, NTSC), us (overseas, NTSC), eu (overseas, PAL 50 Hz)
+ *   --state, --pc start from a saved state instead of power-on: the machine and the
+ *                 registers come from the state and the game's main routine starts at
+ *                 ADDR (label or hex; nmd_set_entry): a point the game can be entered
+ *                 from with the state's registers, e.g. its main loop with A7 set to
+ *                 that loop's stack. Both or neither.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -47,6 +53,7 @@ static void fatal_handler(const char *msg)
 int nmd_hybrid_main(int argc, char **argv, const nmd_game *game)
 {
     const char *rom_path = NULL, *idle = NULL, *input = NULL, *trace_path = NULL, *state_out = NULL;
+    const char *state_in = NULL, *entry = NULL;
     const char *syms[4];
     int nsyms = 0;
     uint64_t frames = 0, max_cycles = 0;
@@ -65,6 +72,8 @@ int nmd_hybrid_main(int argc, char **argv, const nmd_game *game)
         else if (!strcmp(a, "--input") && v)      { input = v; i++; }
         else if (!strcmp(a, "--trace") && v)      { trace_path = v; i++; }
         else if (!strcmp(a, "--state-out") && v)  { state_out = v; i++; }
+        else if (!strcmp(a, "--state") && v)      { state_in = v; i++; }
+        else if (!strcmp(a, "--pc") && v)         { entry = v; i++; }
         else if (!strcmp(a, "--max-cycles") && v) { max_cycles = strtoull(v, NULL, 10); i++; }
         else if (!strcmp(a, "--native"))         native = true;
         else if (!strcmp(a, "--screenshot") && v) {
@@ -86,10 +95,10 @@ int nmd_hybrid_main(int argc, char **argv, const nmd_game *game)
         else if (a[0] != '-' && !rom_path)        rom_path = a;
         else { fprintf(stderr, "nmd-hybrid: bad argument '%s' (see hybrid_main.c)\n", a); return 2; }
     }
-    if (!rom_path || !frames || !idle) {
+    if (!rom_path || !frames || !idle || !state_in != !entry) {
         fprintf(stderr, "usage: nmd-hybrid ROM --frames N --idle START:END [--sym FILE] [--input FILE] "
                         "[--trace FILE] [--state-out FILE] [--max-cycles N] [--rom-writes ignore|fatal] "
-                        "[--screenshot N:FILE.png]... [--region jp|us|eu] [--native]\n");
+                        "[--screenshot N:FILE.png]... [--region jp|us|eu] [--native] [--state FILE --pc ADDR]\n");
         return 2;
     }
 
@@ -138,6 +147,12 @@ int nmd_hybrid_main(int argc, char **argv, const nmd_game *game)
         return 2;
     }
     oracle_set_idle(start, end);
+    if (state_in) {
+        uint32_t pc;
+        if (!oracle_resolve(entry, &pc, NULL, NULL)) { fprintf(stderr, "nmd-hybrid: bad --pc '%s'\n", entry); return 2; }
+        if (!nmd_state_load(state_in)) { perror(state_in); return 2; }
+        nmd_set_entry(pc);
+    }
     if (!native) oracle_install_hybrid(max_cycles);   /* --native: the engine alone */
 
     FILE *trace = NULL;
