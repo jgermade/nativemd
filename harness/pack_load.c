@@ -99,7 +99,13 @@ bool nmd_pack_load(const char *dir)
                 entries++;
             }
         } else if (!strcmp(kind, "hblend")) {
-            nmd_pack_hblend(pattern, pl, true);
+            char lay[16] = "ABSW";                      /* plane A, plane B, sprites, window */
+            sscanf(line, "%*s %*s %*s %15s", lay);
+            unsigned m = 0;
+            for (const char *c = lay; *c; c++)
+                m |= *c == 'A' ? NMD_PACK_PLANE_A : *c == 'B' ? NMD_PACK_PLANE_B : *c == 'S' ? NMD_PACK_SPRITES :
+                     *c == 'W' ? NMD_PACK_WINDOW : 0;
+            nmd_pack_hblend(pattern, pl, m);
             entries++;
         } else if (!strcmp(kind, "alphas")) {
             int v[16], m = sscanf(line, "%*s %*s %*s %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d",

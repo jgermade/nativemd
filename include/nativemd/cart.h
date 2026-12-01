@@ -92,6 +92,8 @@ typedef struct nmd_option {
     int               (*get)(void);
     void              (*set)(int value);
     const char         *note;
+    const char         *section;    /* the menu's heading; "Graphics": with the host's video
+                                     * settings; NULL: "Game" */
 } nmd_option;
 
 /*

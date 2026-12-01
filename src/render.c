@@ -44,9 +44,10 @@ static unsigned wide_off(unsigned width) { return width > 320 ? (width - 320) / 
 typedef struct { uint8_t col, pri, tr, fx; uint32_t argb; } px;   /* fx: an hblend tile */
 
 /* A tile pixel through the art pack's entry (pack.c): row / col of the stored tile. */
-static px pack_pixel(const pack_entry *e, uint8_t pal, uint8_t p, uint8_t pri, unsigned row, unsigned col)
+static px pack_pixel(const pack_entry *e, uint8_t pal, uint8_t p, uint8_t pri, unsigned row, unsigned col,
+                     unsigned layer)                    /* NMD_PACK_PLANE_A ... */
 {
-    px r = { 0, pri, 0, (uint8_t)pack_entry_hblend(e), 0 };
+    px r = { 0, pri, 0, (uint8_t)((pack_entry_hblend(e) & layer) != 0), 0 };
     unsigned alpha;
     if (pack_entry_has_image(e)) {
         alpha = pack_entry_alpha(e, 0);
@@ -76,7 +77,7 @@ static px cell_pixel(uint16_t name, unsigned x, unsigned y)
     uint8_t p = pattern_pixel(name & 0x7FF, row, col);
     if (nmd_pack_active()) {
         const pack_entry *e = pack_lookup(name & 0x7FF, (name >> 13) & 3);
-        if (e) return pack_pixel(e, (uint8_t)(((name >> 13) & 3) * 16), p, (uint8_t)(name >> 15), row, col);
+        if (e) return pack_pixel(e, (uint8_t)(((name >> 13) & 3) * 16), p, (uint8_t)(name >> 15), row, col, NMD_PACK_WINDOW);
     }
     px r = { (uint8_t)(p ? ((name >> 13) & 3) * 16 + p : 0), (uint8_t)(name >> 15), 0, 0, 0 };
     return r;
@@ -119,7 +120,7 @@ static void draw_plane(unsigned line, int which, px *out, unsigned width)
             unsigned c = (pxl + k) & 7;
             if (name & 0x0800) c = 7 - c;
             uint8_t b = pat[c >> 1], p = (c & 1) ? (b & 0x0F) : (b >> 4);
-            if (e) { out[x] = pack_pixel(e, pal, p, pri, row, c); continue; }
+            if (e) { out[x] = pack_pixel(e, pal, p, pri, row, c, which ? NMD_PACK_PLANE_B : NMD_PACK_PLANE_A); continue; }
             out[x].col = p ? (uint8_t)(pal + p) : 0;
             out[x].pri = pri;
             out[x].tr = 0;
@@ -189,7 +190,7 @@ static void draw_sprites(unsigned line, px *out, px *under, unsigned width)
                 uint8_t p = pattern_pixel(tile, row & 7, col & 7);
                 const pack_entry *pe = pack ? pack_lookup(tile, (name >> 13) & 3) : NULL;
                 if (pe) {
-                    px q = pack_pixel(pe, (uint8_t)(((name >> 13) & 3) * 16), p, (uint8_t)(name >> 15), row & 7, col & 7);
+                    px q = pack_pixel(pe, (uint8_t)(((name >> 13) & 3) * 16), p, (uint8_t)(name >> 15), row & 7, col & 7, NMD_PACK_SPRITES);
                     if (q.col) *dst = q;                /* nothing drawn: the slot stays free */
                 } else if (p) {
                     dst->col = (uint8_t)(((name >> 13) & 3) * 16 + p);

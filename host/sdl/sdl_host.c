@@ -31,8 +31,9 @@
  * at exit.
  *
  * The menu (Esc, or a controller's Back): the game holds while it is open, the picture
- * dimmed behind it. Video (window size, fullscreen, VSync, frame delay, early display, the
- * statistics panel) and the game's options (nmd_game.options: its mods), changed at once
+ * dimmed behind it. Graphics (window size, fullscreen, VSync, frame delay, early display,
+ * the statistics panel, and the game's options in section "Graphics", e.g. widescreen) and
+ * the game's other options under their sections (nmd_game.options: its mods), changed at once
  * (an option's note says when one waits, e.g. for the next level); Quit. Up / Down choose,
  * Left / Right (or Enter / A) change, Esc / B / Back close. Buttons held when it closes
  * reach the game only once released (Enter would otherwise press Start).
@@ -246,16 +247,32 @@ static void open_first_pad(nmd_sdl *s)
 }
 
 /* ---- The menu ------------------------------------------------------------------------ */
-enum { M_CONTINUE, M_SCALE, M_FULLSCREEN, M_VSYNC, M_DELAY, M_EARLY, M_STATS, M_OPTION, M_QUIT };
-typedef struct { int kind, option; } menu_item;
+enum { M_CONTINUE, M_SCALE, M_FULLSCREEN, M_VSYNC, M_DELAY, M_EARLY, M_STATS, M_OPTION, M_QUIT, M_HEADER };
+typedef struct { int kind, option; const char *text; } menu_item;
 
+static const char *option_section(const nmd_option *o) { return o->section ? o->section : "Game"; }
+
+/* Continue; Graphics: the host's video settings and the game's "Graphics" options; the
+ * game's other sections in the order they first appear; Quit. Headers are not selectable. */
 static int menu_items(const nmd_sdl *s, menu_item *it)
 {
     int n = 0;
-    static const int video[] = { M_CONTINUE, M_SCALE, M_FULLSCREEN, M_VSYNC, M_DELAY, M_EARLY, M_STATS };
-    for (int i = 0; i < 7; i++) it[n++] = (menu_item){ video[i], -1 };
-    for (int i = 0; i < s->option_count && n < 62; i++) it[n++] = (menu_item){ M_OPTION, i };
-    it[n++] = (menu_item){ M_QUIT, -1 };
+    it[n++] = (menu_item){ M_CONTINUE, -1, NULL };
+    it[n++] = (menu_item){ M_HEADER, -1, "Graphics" };
+    static const int video[] = { M_SCALE, M_FULLSCREEN, M_VSYNC, M_DELAY, M_EARLY, M_STATS };
+    for (int i = 0; i < 6; i++) it[n++] = (menu_item){ video[i], -1, NULL };
+    for (int i = 0; i < s->option_count; i++)
+        if (!strcmp(option_section(&s->options[i]), "Graphics")) it[n++] = (menu_item){ M_OPTION, i, NULL };
+    for (int i = 0; i < s->option_count; i++) {
+        const char *sec = option_section(&s->options[i]);
+        bool first = strcmp(sec, "Graphics") != 0;
+        for (int j = 0; j < i && first; j++) if (!strcmp(option_section(&s->options[j]), sec)) first = false;
+        if (!first) continue;
+        it[n++] = (menu_item){ M_HEADER, -1, sec };
+        for (int j = i; j < s->option_count && n < 94; j++)
+            if (!strcmp(option_section(&s->options[j]), sec)) it[n++] = (menu_item){ M_OPTION, j, NULL };
+    }
+    it[n++] = (menu_item){ M_QUIT, -1, NULL };
     return n;
 }
 
@@ -281,6 +298,7 @@ static const char *const off_on[] = { "off", "on" };
 static int menu_text(const nmd_sdl *s, menu_item m, const char **label, char *value, size_t vsize)
 {
     switch (m.kind) {
+    case M_HEADER:     *label = m.text; value[0] = 0; return 0;
     case M_CONTINUE:   *label = "Continue"; value[0] = 0; return 0;
     case M_QUIT:       *label = "Quit"; value[0] = 0; return 0;
     case M_SCALE:      *label = "Window size";
@@ -309,6 +327,7 @@ static int menu_text(const nmd_sdl *s, menu_item m, const char **label, char *va
 static void menu_change(nmd_sdl *s, menu_item m, int dir)
 {
     switch (m.kind) {
+    case M_HEADER:   break;
     case M_CONTINUE: s->menu_open = false; break;
     case M_QUIT:     s->quit = true; s->menu_open = false; break;
     case M_SCALE: {
@@ -332,12 +351,12 @@ static void menu_change(nmd_sdl *s, menu_item m, int dir)
 
 static void menu_key(nmd_sdl *s, int key)   /* 'u' 'd' 'l' 'r' 'e' (enter) 'b' (back) */
 {
-    menu_item it[64];
+    menu_item it[96];
     int n = menu_items(s, it);
     if (s->menu_sel >= n) s->menu_sel = n - 1;
     switch (key) {
-    case 'u': s->menu_sel = (s->menu_sel + n - 1) % n; break;
-    case 'd': s->menu_sel = (s->menu_sel + 1) % n; break;
+    case 'u': do s->menu_sel = (s->menu_sel + n - 1) % n; while (it[s->menu_sel].kind == M_HEADER); break;
+    case 'd': do s->menu_sel = (s->menu_sel + 1) % n; while (it[s->menu_sel].kind == M_HEADER); break;
     case 'l': if (it[s->menu_sel].kind != M_CONTINUE && it[s->menu_sel].kind != M_QUIT) menu_change(s, it[s->menu_sel], -1); break;
     case 'r': if (it[s->menu_sel].kind != M_CONTINUE && it[s->menu_sel].kind != M_QUIT) menu_change(s, it[s->menu_sel], +1); break;
     case 'e': menu_change(s, it[s->menu_sel], +1); break;
@@ -358,7 +377,7 @@ static void draw_menu(nmd_sdl *s)
     int px = oh / 30 > 12 ? oh / 30 : 12;
     s->font = hud_font_get(r, s->font, px);
     if (s->font) {
-        menu_item it[64];
+        menu_item it[96];
         int n = menu_items(s, it);
         float lh = hud_line_height(s->font) * 1.25f, pad = (float)px, lw = 0, vw = 0;
         char value[64];
@@ -371,13 +390,14 @@ static void draw_menu(nmd_sdl *s)
         }
         float arrows = hud_text_width(s->font, "<  ") * 2, gap = (float)px * 2;
         float w = lw + gap + vw + arrows + 2 * pad;
-        int headers = 1 + (s->option_count > 0);
         float nw = 0;                                   /* the widest note */
         for (int i = 0; i < s->option_count; i++)
             if (s->options[i].note && hud_text_width(s->font, s->options[i].note) > nw)
                 nw = hud_text_width(s->font, s->options[i].note);
-        /* title 1.2, each header 1.0, the gap before Quit 0.3, the items, the note's line 1.4 */
-        float h = (1.2f + (float)headers + 0.3f + (float)n + (s->option_count ? 1.4f : 0)) * lh + 2 * pad;
+        /* title 1.2, the items (a header 0.2 more), the gap before Quit 0.3, the note's line 1.4 */
+        int headers = 0;
+        for (int i = 0; i < n; i++) headers += it[i].kind == M_HEADER;
+        float h = (1.2f + (float)n + (float)headers * 0.2f + 0.3f + (s->option_count ? 1.4f : 0)) * lh + 2 * pad;
         if (w < nw + 2 * pad) w = nw + 2 * pad;
         if (w < (float)ow * 0.4f) w = (float)ow * 0.4f;
         SDL_FRect panel = { ((float)ow - w) / 2, ((float)oh - h) / 2, w, h };
@@ -389,14 +409,13 @@ static void draw_menu(nmd_sdl *s)
         y += lh * 1.2f;
         const char *note = NULL;
         for (int i = 0; i < n; i++) {
-            if (it[i].kind == M_SCALE || (it[i].kind == M_OPTION && it[i].option == 0) || it[i].kind == M_QUIT) {
-                const char *head = it[i].kind == M_SCALE ? "Video" : it[i].kind == M_OPTION ? "Game" : NULL;
-                if (head) {
-                    SDL_SetRenderDrawColor(r, 120, 130, 150, 255);
-                    hud_text_draw(r, s->font, panel.x + pad, y + lh * 0.2f, head);
-                    y += lh * 0.8f + lh * 0.2f;
-                } else y += lh * 0.3f;
+            if (it[i].kind == M_HEADER) {
+                SDL_SetRenderDrawColor(r, 120, 130, 150, 255);
+                hud_text_draw(r, s->font, panel.x + pad, y + lh * 0.2f, it[i].text);
+                y += lh * 1.2f;
+                continue;
             }
+            if (it[i].kind == M_QUIT) y += lh * 0.3f;
             int count = menu_text(s, it[i], &label, value, sizeof value);
             bool sel = i == s->menu_sel;
             if (sel) {

@@ -168,9 +168,11 @@ void nmd_pack_image(const uint8_t pattern[32], int palette, const uint32_t argb[
  * Where the tile is (its empty pixels included) and nothing opaque of another tile is in
  * front, the finished picture is blended across columns, 1-2-1: what a composite video
  * signal did to the 1-pixel stripes games dithered for it (a waterfall's water every other
- * column, the background between), the stripes merged into a see-through mix.
+ * column, the background between), the stripes merged into a see-through mix. `layers`:
+ * where the tile counts (NMD_PACK_*; 0 = off), e.g. the same art in plane A only.
  */
-void nmd_pack_hblend(const uint8_t pattern[32], int palette, bool on);
+enum { NMD_PACK_PLANE_A = 1, NMD_PACK_PLANE_B = 2, NMD_PACK_SPRITES = 4, NMD_PACK_WINDOW = 8, NMD_PACK_ALL = 15 };
+void nmd_pack_hblend(const uint8_t pattern[32], int palette, unsigned layers);
 void nmd_pack_clear(void);
 bool nmd_pack_active(void);
 

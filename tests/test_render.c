@@ -183,7 +183,10 @@ static void test_pack(void)
     put16(0xE000 + 64 * 2 * 2 + 2, 0x2003);
     nmd_run_frames(1);
     CHECK(pixel(2, 16) == GREEN && pixel(3, 16) == WHITE, "hblend: sharp stripes before");
-    nmd_pack_hblend(stripes, -1, true);
+    nmd_pack_hblend(stripes, -1, NMD_PACK_PLANE_B);    /* another layer: nothing */
+    nmd_run_frames(1);
+    CHECK(pixel(2, 16) == GREEN && pixel(3, 16) == WHITE, "hblend: only in its layers");
+    nmd_pack_hblend(stripes, -1, NMD_PACK_PLANE_A);
     nmd_run_frames(1);
     /* 1-2-1: green between whites and white between greens both give (128, 255, 128). */
     CHECK(pixel(2, 16) == 0xFF80FF80u && pixel(3, 16) == 0xFF80FF80u, "hblend: stripes merged: %08X %08X",

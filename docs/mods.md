@@ -179,4 +179,9 @@ those settings between frames.
   Mods off, the hooks cost nothing: check.sh unchanged.
 - Width: the engine rounds to a multiple of 16, so the `--width 424` used before was 416;
   the option offers 416. Not yet: options saved between runs.
+- Sections (the user's layout): an option's `section` names its heading; "Graphics" joins
+  the host's video settings (Sonic 1: widescreen and its HUD), the rest follow under their
+  own ("Mods"). The transparencies are separate options (shield, invincibility stars,
+  waterfalls, the distant waterfall), which needed hblend per layer: the same kind of
+  dithering in plane A (foreground waterfalls) and plane B (the distant one).
 
