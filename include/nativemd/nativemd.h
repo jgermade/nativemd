@@ -147,6 +147,10 @@ void     nmd_set_width(unsigned width);
 unsigned nmd_get_width(void);
 void     nmd_set_early_display(bool on);
 bool     nmd_get_early_display(void);
+/* Between frames: the picture drawn again from the VDP's state as it is now (a host's menu
+ * showing an option's effect while the game holds). Every line with the same registers,
+ * CRAM and scroll: a frame's mid-screen changes (an HINT's palette) are not redone. */
+void     nmd_render_again(void);
 
 /*
  * Art packs (a mod; docs/mods.md, "Art overrides", kind A): the renderer draws some 8x8

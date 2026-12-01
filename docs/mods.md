@@ -184,4 +184,9 @@ those settings between frames.
   own ("Mods"). The transparencies are separate options (shield, invincibility stars,
   waterfalls, the distant waterfall), which needed hblend per layer: the same kind of
   dithering in plane A (foreground waterfalls) and plane B (the distant one).
+- The menu's bar (asked by the user): Enter on an option leaves it alone in a bar at the
+  bottom, the picture uncovered; Left / Right change it and the picture is drawn again from
+  the VDP's state (`nmd_render_again`; an HINT's mid-screen changes are not redone), Up /
+  Down step through the options, Enter returns to the whole menu, Esc to the game; Esc
+  reopens the menu as it was left.
 

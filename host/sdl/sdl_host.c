@@ -35,8 +35,10 @@
  * the statistics panel, and the game's options in section "Graphics", e.g. widescreen) and
  * the game's other options under their sections (nmd_game.options: its mods), changed at once
  * (an option's note says when one waits, e.g. for the next level); Quit. Up / Down choose,
- * Left / Right (or Enter / A) change, Esc / B / Back close; it opens again at the item last
- * chosen. Buttons held when it closes
+ * Left / Right change; Enter / A on an option shows it alone in a bar at the bottom (the
+ * picture uncovered, redrawn after each change: nmd_render_again), where Up / Down step
+ * through the options and Enter goes back to the whole menu; Esc / B / Back return to the
+ * game. It opens again as it was left (the item, the bar or the whole menu). Buttons held when it closes
  * reach the game only once released (Enter would otherwise press Start).
  */
 #include <math.h>
@@ -90,6 +92,8 @@ struct nmd_sdl {
     uint64_t            fd_upload;           /* this frame's texture upload (counter ticks) */
     /* The menu. */
     bool                menu_open, hud_forced, suppress_pad;
+    bool                menu_bar;            /* the selected option alone, at the bottom */
+    bool                redraw;              /* an option changed: the picture drawn again */
     int                 menu_sel;
     const nmd_option   *options;             /* the game's (nmd_sdl_set_options) */
     int                 option_count;
@@ -329,8 +333,8 @@ static void menu_change(nmd_sdl *s, menu_item m, int dir)
 {
     switch (m.kind) {
     case M_HEADER:   break;
-    case M_CONTINUE: s->menu_open = false; break;
-    case M_QUIT:     s->quit = true; s->menu_open = false; break;
+    case M_CONTINUE: s->menu_open = false; return;
+    case M_QUIT:     s->quit = true; s->menu_open = false; return;
     case M_SCALE: {
         int k = window_scale(s) + dir;
         set_window_scale(s, k < 1 ? 1 : k > 8 ? 8 : k);
@@ -348,6 +352,7 @@ static void menu_change(nmd_sdl *s, menu_item m, int dir)
         break;
     }
     }
+    s->redraw = true;
 }
 
 static void menu_key(nmd_sdl *s, int key)   /* 'u' 'd' 'l' 'r' 'e' (enter) 'b' (back) */
@@ -355,15 +360,64 @@ static void menu_key(nmd_sdl *s, int key)   /* 'u' 'd' 'l' 'r' 'e' (enter) 'b' (
     menu_item it[96];
     int n = menu_items(s, it);
     if (s->menu_sel >= n) s->menu_sel = n - 1;
+    int k = it[s->menu_sel].kind;
+    bool action = k == M_CONTINUE || k == M_QUIT || k == M_HEADER;
     switch (key) {
-    case 'u': do s->menu_sel = (s->menu_sel + n - 1) % n; while (it[s->menu_sel].kind == M_HEADER); break;
-    case 'd': do s->menu_sel = (s->menu_sel + 1) % n; while (it[s->menu_sel].kind == M_HEADER); break;
-    case 'l': if (it[s->menu_sel].kind != M_CONTINUE && it[s->menu_sel].kind != M_QUIT) menu_change(s, it[s->menu_sel], -1); break;
-    case 'r': if (it[s->menu_sel].kind != M_CONTINUE && it[s->menu_sel].kind != M_QUIT) menu_change(s, it[s->menu_sel], +1); break;
-    case 'e': menu_change(s, it[s->menu_sel], +1); break;
+    case 'u': case 'd': {
+        int step = key == 'u' ? n - 1 : 1;
+        do s->menu_sel = (s->menu_sel + step) % n;      /* the bar: settings only */
+        while (it[s->menu_sel].kind == M_HEADER ||
+               (s->menu_bar && (it[s->menu_sel].kind == M_CONTINUE || it[s->menu_sel].kind == M_QUIT)));
+        break;
+    }
+    case 'l': if (!action) menu_change(s, it[s->menu_sel], -1); break;
+    case 'r': if (!action) menu_change(s, it[s->menu_sel], +1); break;
+    case 'e':
+        if (action) menu_change(s, it[s->menu_sel], +1);   /* Continue, Quit */
+        else s->menu_bar = !s->menu_bar;                    /* the option alone / the whole menu */
+        break;
     case 'b': s->menu_open = false; break;
     }
     if (!s->menu_open) s->suppress_pad = true;          /* held buttons wait for a release */
+}
+
+/* The selected option alone, in a bar at the bottom: "< value >" and its note. */
+static void draw_menu_bar(nmd_sdl *s, int ow, int oh)
+{
+    SDL_Renderer *r = s->renderer;
+    int px = oh / 30 > 12 ? oh / 30 : 12;
+    s->font = hud_font_get(r, s->font, px);
+    if (!s->font) return;
+    menu_item it[96];
+    int n = menu_items(s, it);
+    if (s->menu_sel >= n) return;
+    char value[64], text[160];
+    const char *label;
+    menu_text(s, it[s->menu_sel], &label, value, sizeof value);
+    const char *note = it[s->menu_sel].kind == M_OPTION ? s->options[it[s->menu_sel].option].note : NULL;
+    float lh = hud_line_height(s->font), pad = (float)px * 0.8f;
+    snprintf(text, sizeof text, "%s", label);
+    float lw = hud_text_width(s->font, text), gap = (float)px * 1.5f;
+    char shown[80];
+    snprintf(shown, sizeof shown, "<  %s  >", value);
+    float vw = hud_text_width(s->font, shown), nw = note ? hud_text_width(s->font, note) : 0;
+    float w = lw + gap + vw, h = lh + 2 * pad + (note ? lh * 1.1f : 0);
+    if (w < nw) w = nw;
+    w += 2 * pad;
+    SDL_FRect bar = { ((float)ow - w) / 2, (float)oh - h - pad, w, h };
+    SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
+    SDL_SetRenderDrawColor(r, 14, 16, 26, 220);
+    SDL_RenderFillRectF(r, &bar);
+    float x = bar.x + (bar.w - lw - gap - vw) / 2, y = bar.y + pad;
+    SDL_SetRenderDrawColor(r, 245, 245, 250, 255);
+    hud_text_draw(r, s->font, x, y, text);
+    SDL_SetRenderDrawColor(r, 255, 230, 90, 255);
+    hud_text_draw(r, s->font, x + lw + gap, y, shown);
+    if (note) {
+        SDL_SetRenderDrawColor(r, 160, 170, 190, 255);
+        hud_text_draw(r, s->font, bar.x + (bar.w - nw) / 2, y + lh * 1.1f, note);
+    }
+    SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE);
 }
 
 static void draw_menu(nmd_sdl *s)
@@ -372,6 +426,12 @@ static void draw_menu(nmd_sdl *s)
     SDL_RenderSetLogicalSize(r, 0, 0);
     int ow, oh;
     SDL_GetRendererOutputSize(r, &ow, &oh);
+    if (s->menu_bar) {
+        draw_menu_bar(s, ow, oh);
+        SDL_SetRenderDrawColor(r, 0, 0, 0, 255);
+        SDL_RenderSetLogicalSize(r, s->tex_w > 320 ? s->tex_w : 320, s->tex_h);
+        return;
+    }
     SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
     SDL_SetRenderDrawColor(r, 0, 0, 0, 140);            /* the picture dimmed */
     SDL_RenderFillRect(r, NULL);
@@ -604,8 +664,14 @@ static void pace(nmd_sdl *s, const uint32_t *argb, int width, int height)
     while ((s->paused || s->menu_open) && !s->quit) {   /* P or the menu: hold the game here */
         SDL_Delay(16);
         handle_events(s);
+        if (s->redraw) {                                /* an option changed: its effect shown */
+            s->redraw = false;
+            nmd_render_again();
+            argb = nmd_framebuffer(&width, &height);
+        }
         draw(s, argb, width, height);
     }
+    s->redraw = false;
     const uint8_t *keys = SDL_GetKeyboardState(NULL);
     uint64_t freq = SDL_GetPerformanceFrequency(), now = SDL_GetPerformanceCounter();
     uint64_t step = (uint64_t)(s->frame_s * (double)freq);
