@@ -172,6 +172,24 @@ static void test_pack(void)
     nmd_run_frames(1);
     CHECK(pixel(0, 0) == mix(GREEN, WHITE, 64), "pack: alpha by colour index: %08X", pixel(0, 0));
 
+    /* hblend: plane A tile 5 with colour 4 (green) in even columns, empty in odd ones, over
+     * plane B's white: the stripes merged. */
+    uint8_t stripes[32];
+    memset(stripes, 0x40, 32);
+    memcpy(vram + 32 * 5, stripes, 32);
+    nmd_pack_clear();
+    put16(0xC000 + 64 * 2 * 2, 0x0005);                 /* plane A (0,2): tile 5, line 16 */
+    put16(0xE000 + 64 * 2 * 2, 0x2003);                 /* plane B below: white */
+    put16(0xE000 + 64 * 2 * 2 + 2, 0x2003);
+    nmd_run_frames(1);
+    CHECK(pixel(2, 16) == GREEN && pixel(3, 16) == WHITE, "hblend: sharp stripes before");
+    nmd_pack_hblend(stripes, -1, true);
+    nmd_run_frames(1);
+    /* 1-2-1: green between whites and white between greens both give (128, 255, 128). */
+    CHECK(pixel(2, 16) == 0xFF80FF80u && pixel(3, 16) == 0xFF80FF80u, "hblend: stripes merged: %08X %08X",
+          pixel(2, 16), pixel(3, 16));
+    CHECK(pixel(9, 16) == WHITE, "hblend: plane B beside the tile untouched: %08X", pixel(9, 16));
+
     nmd_pack_clear();
     nmd_run_frames(1);
     CHECK(pixel(0, 0) == GREEN && pixel(16, 0) == RED && !nmd_pack_active(), "pack: cleared");

@@ -98,6 +98,9 @@ bool nmd_pack_load(const char *dir)
                 nmd_pack_alpha(pattern, pl, (uint8_t)alpha);
                 entries++;
             }
+        } else if (!strcmp(kind, "hblend")) {
+            nmd_pack_hblend(pattern, pl, true);
+            entries++;
         } else if (!strcmp(kind, "alphas")) {
             int v[16], m = sscanf(line, "%*s %*s %*s %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d",
                                   &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7], &v[8], &v[9],
@@ -135,7 +138,7 @@ bool nmd_pack_load(const char *dir)
                 entries++;
             }
         } else {
-            fprintf(stderr, "%s:%d: unknown entry '%s' (alpha, alphas, image)\n", path, n, kind);
+            fprintf(stderr, "%s:%d: unknown entry '%s' (alpha, alphas, hblend, image)\n", path, n, kind);
             ok = false;
         }
     }

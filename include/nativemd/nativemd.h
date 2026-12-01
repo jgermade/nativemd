@@ -156,6 +156,13 @@ void nmd_pack_alpha(const uint8_t pattern[32], int palette, uint8_t alpha);
 /* nmd_pack_alpha with one alpha per colour index 0-15 (e.g. highlights opaque, the rest see-through). */
 void nmd_pack_alphas(const uint8_t pattern[32], int palette, const uint8_t alpha[16]);
 void nmd_pack_image(const uint8_t pattern[32], int palette, const uint32_t argb[64]);
+/*
+ * Where the tile is (its empty pixels included) and nothing opaque of another tile is in
+ * front, the finished picture is blended across columns, 1-2-1: what a composite video
+ * signal did to the 1-pixel stripes games dithered for it (a waterfall's water every other
+ * column, the background between), the stripes merged into a see-through mix.
+ */
+void nmd_pack_hblend(const uint8_t pattern[32], int palette, bool on);
 void nmd_pack_clear(void);
 bool nmd_pack_active(void);
 

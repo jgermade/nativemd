@@ -10,6 +10,7 @@
  *
  *   alpha PATTERN LINE ALPHA            the tile's own colours at ALPHA (0-255)
  *   alphas PATTERN LINE A0 .. A15       the same, one alpha per colour index 0-15
+ *   hblend PATTERN LINE                 the picture blended across columns where the tile is
  *   image PATTERN LINE FILE X Y [ALPHA] the 8x8 pixels of FILE (PNG, with or without alpha)
  *                                       at (X, Y), times ALPHA (default 255)
  *

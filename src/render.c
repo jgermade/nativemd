@@ -41,12 +41,12 @@ static unsigned wide_off(unsigned width) { return width > 320 ? (width - 320) / 
 /* One layer's pixel: palette index (0-63, 0 in a line = transparent) and priority; with an
  * art pack also its transparency (255 - alpha; 0 = opaque) and a replacement colour
  * (0xFFRRGGBB; 0 = CRAM's colour of col). */
-typedef struct { uint8_t col, pri, tr; uint32_t argb; } px;
+typedef struct { uint8_t col, pri, tr, fx; uint32_t argb; } px;   /* fx: an hblend tile */
 
 /* A tile pixel through the art pack's entry (pack.c): row / col of the stored tile. */
 static px pack_pixel(const pack_entry *e, uint8_t pal, uint8_t p, uint8_t pri, unsigned row, unsigned col)
 {
-    px r = { 0, pri, 0, 0 };
+    px r = { 0, pri, 0, (uint8_t)pack_entry_hblend(e), 0 };
     unsigned alpha;
     if (pack_entry_has_image(e)) {
         alpha = pack_entry_alpha(e, 0);
@@ -78,7 +78,7 @@ static px cell_pixel(uint16_t name, unsigned x, unsigned y)
         const pack_entry *e = pack_lookup(name & 0x7FF, (name >> 13) & 3);
         if (e) return pack_pixel(e, (uint8_t)(((name >> 13) & 3) * 16), p, (uint8_t)(name >> 15), row, col);
     }
-    px r = { (uint8_t)(p ? ((name >> 13) & 3) * 16 + p : 0), (uint8_t)(name >> 15), 0, 0 };
+    px r = { (uint8_t)(p ? ((name >> 13) & 3) * 16 + p : 0), (uint8_t)(name >> 15), 0, 0, 0 };
     return r;
 }
 
@@ -123,6 +123,7 @@ static void draw_plane(unsigned line, int which, px *out, unsigned width)
             out[x].col = p ? (uint8_t)(pal + p) : 0;
             out[x].pri = pri;
             out[x].tr = 0;
+            out[x].fx = 0;
             out[x].argb = 0;
         }
     }
@@ -194,6 +195,7 @@ static void draw_sprites(unsigned line, px *out, px *under, unsigned width)
                     dst->col = (uint8_t)(((name >> 13) & 3) * 16 + p);
                     dst->pri = (uint8_t)(name >> 15);
                     dst->tr = 0;
+                    dst->fx = 0;
                     dst->argb = 0;
                 }
             }
@@ -218,11 +220,19 @@ static uint32_t blend(uint32_t over, uint32_t under, unsigned alpha)
 static void compose_blended(uint32_t *row, unsigned width, const px *a, const px *b, const px *s,
                             const px *s2, uint32_t backdrop)
 {
+    static bool soft[NMD_FB_WIDTH];
+    bool any_soft = false;
     for (unsigned x = 0; x < width; x++) {
         const px *order[8] = { &s[x], &s2[x], &a[x], &b[x], &s[x], &s2[x], &a[x], &b[x] }, *l[4];
         unsigned n = 0;
-        for (int i = 0; i < 8 && n < 4; i++)
-            if (order[i]->col && (order[i]->pri != 0) == (i < 4)) l[n++] = order[i];
+        bool fx = false, seen_top = false;
+        for (int i = 0; i < 8 && n < 4; i++) {
+            if ((order[i]->pri != 0) != (i < 4)) continue;
+            if (!seen_top && order[i]->fx) fx = true;  /* an hblend tile at or above the top pixel */
+            if (order[i]->col) { l[n++] = order[i]; seen_top = true; }
+        }
+        soft[x] = fx;
+        any_soft |= fx;
         unsigned k = 0;                                 /* the first opaque layer */
         while (k < n && l[k]->tr) k++;
         uint32_t c = k < n ? (l[k]->argb ? l[k]->argb : rgb(V.cram[l[k]->col])) : backdrop;
@@ -230,6 +240,16 @@ static void compose_blended(uint32_t *row, unsigned width, const px *a, const px
             uint32_t over = l[k]->argb ? l[k]->argb : rgb(V.cram[l[k]->col]);
             c = blend(over, c, 255u - l[k]->tr);
         }
+        row[x] = c;
+    }
+    if (!any_soft) return;
+    static uint32_t sharp[NMD_FB_WIDTH];
+    memcpy(sharp, row, width * sizeof *row);
+    for (unsigned x = 0; x < width; x++) {
+        if (!soft[x]) continue;
+        uint32_t l = sharp[x ? x - 1 : x], m = sharp[x], r = sharp[x + 1 < width ? x + 1 : x], c = 0xFF000000u;
+        for (int sh = 0; sh < 24; sh += 8)
+            c |= (((l >> sh) & 0xFF) + 2 * ((m >> sh) & 0xFF) + ((r >> sh) & 0xFF) + 2) / 4 << sh;
         row[x] = c;
     }
 }

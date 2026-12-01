@@ -21,6 +21,7 @@ typedef struct pack_entry {
     int      palette;           /* 0-3, or -1: any line */
     uint8_t  alpha[16];         /* by the pixel's colour index (0-255); an image: [0] for all */
     bool     has_image;
+    bool     hblend;            /* the picture blended across columns where the tile is */
     uint32_t image[64];         /* 0xAARRGGBB, row-major, unflipped */
 } pack_entry;
 
@@ -62,6 +63,13 @@ void nmd_pack_alpha(const uint8_t pattern[32], int palette, uint8_t alpha)
 {
     pack_entry *e = add(pattern, palette);
     memset(e->alpha, alpha, sizeof e->alpha);
+    invalidate();
+}
+
+void nmd_pack_hblend(const uint8_t pattern[32], int palette, bool on)
+{
+    pack_entry *e = add(pattern, palette);
+    e->hblend = on;
     invalidate();
 }
 
@@ -116,6 +124,7 @@ const pack_entry *pack_lookup(unsigned tile, unsigned palette)
 uint8_t pack_entry_alpha(const pack_entry *e, unsigned index) { return e->alpha[index & 15]; }
 
 bool pack_entry_has_image(const pack_entry *e) { return e->has_image; }
+bool pack_entry_hblend(const pack_entry *e) { return e->hblend; }
 
 /* The image's pixel at (row, col) of the unflipped tile (an entry with an image). */
 uint32_t pack_entry_pixel(const pack_entry *e, unsigned row, unsigned col)
