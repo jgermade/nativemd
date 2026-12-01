@@ -122,7 +122,10 @@ uint16_t z80_ctrl_rd16(uint32_t addr)
 void z80_ctrl_wr16(uint32_t addr, uint16_t v)
 {
     bool bit = (v & 0x0100) != 0;
-    if (addr == HW_Z80_BUSREQ) Z.busreq = bit;
+    if (addr == HW_Z80_BUSREQ) {
+        Z.busreq = bit;
+        sound_bus_held(bit);
+    }
     else {
         Z.reset = !bit;                         /* write 0 = assert reset */
         if (Z.reset) Z.restart = true;
@@ -201,9 +204,7 @@ static void yield_frame(uint32_t clock)
     in_z80 = false;
     coro_yield(z80_coro);
     in_z80 = true;
-    Z.clock = clock;
-    /* The 68000's YM2612 writes, made holding the Z80's bus, come first in the frame. */
-    if (Z.clock < sound_cpu_bus_end()) Z.clock = sound_cpu_bus_end();
+    Z.clock = sound_z80_advance(0, clock);            /* the 68000's holds of this frame */
     if (Z80.iff1 && Z80.im == 1) {
         z80_regs saved = Z80;
         Z80.iff1 = Z80.iff2 = false;
@@ -220,7 +221,7 @@ void z80_delay(unsigned cycles)
 {
     if (!in_z80) nmd_fatal("z80_delay called outside the Z80 program");
     uint32_t frame = sound_frame_clocks();
-    Z.clock += cycles * 15u;
+    Z.clock = sound_z80_advance(Z.clock, cycles * 15u);
     while (Z.clock >= frame) yield_frame(Z.clock - frame);
 }
 
@@ -276,7 +277,7 @@ void z80_run_frame(void)
         Z.clock = 0;
     }
     if (Z.busreq) return;                         /* held for the whole frame */
-    if (Z.clock < sound_cpu_bus_end()) Z.clock = sound_cpu_bus_end();
+    Z.clock = sound_z80_advance(Z.clock, 0);
     in_z80 = true;
     coro_resume(z80_coro);
     in_z80 = false;

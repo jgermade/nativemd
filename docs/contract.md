@@ -165,7 +165,9 @@ bus through the serial bank register.
 - **The chips.** YM2612 (ymfm's synthesis) and SN76489 PSG. Writes reach them in time order:
   the 68000's at the start of the frame, one YM sample (1008 master clocks) apart in program
   order (no elapsed time of its own, but a key off and a key on still reach the chip as two
-  events); the Z80's at its clock, after the 68000's YM2612 writes (which hold its bus).
+  events); the Z80's at its clock. The Z80 stops while the 68000 holds BUSREQ (its time
+  stands still through those stretches of the frame), so its writes never fall among the
+  68000's YM2612 writes, made holding the bus (they share the chip's address latch).
   Status reads give the timer flags (timers run on the chip's clock); the busy flag reads 0.
 - **Output.** The chips run at master / 1008 (53 267 Hz NTSC, 52 781 Hz PAL); FM and PSG are
   mixed (a full FM sine is about 3.1 times a full PSG square, between the reference

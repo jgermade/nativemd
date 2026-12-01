@@ -69,7 +69,11 @@ typedef struct nmd_sound {
     snd_event *events;
     size_t     head, count, cap; /* events[head..count) are still to play */
     uint32_t   cpu_cursor;         /* time given to the next 68000 write */
-    uint32_t   cpu_bus_end;        /* end of the 68000's YM2612 writes this frame */
+#define SND_BUS_MAX 16
+    uint32_t   bus_begin[SND_BUS_MAX], bus_end[SND_BUS_MAX];   /* BUSREQ held this frame */
+    unsigned   bus_count;
+    bool       bus_open;
+    uint32_t   bus_start;
     uint32_t   next_sample;        /* time of the next YM sample in the coming frame */
     uint64_t   samples;            /* YM samples generated */
     int64_t    rs_pos;
@@ -176,7 +180,9 @@ void     sound_advance_to(uint32_t t);   /* generate up to master clock t of thi
 void     sound_end_frame(void);          /* after VINT and the Z80: the frame's samples to the host */
 void     sound_restore(void);            /* after a state is applied */
 uint32_t sound_frame_clocks(void);
-uint32_t sound_cpu_bus_end(void);        /* the Z80 does not run before this in the frame */
+void     sound_bus_held(bool held);       /* the 68000's BUSREQ (the Z80 stops meanwhile) */
+/* The Z80's time after running `run` master clocks from `from`, BUSREQ holds skipped. */
+uint32_t sound_z80_advance(uint32_t from, uint32_t run);
 /* For a harness that runs the 68000 with cycles (the oracle's full runs): the time of its
  * writes, master clocks from the start of the sound frame. NULL: the contract's spacing. */
 typedef uint32_t (*nmd_sound_clock_fn)(void);

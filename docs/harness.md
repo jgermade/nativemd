@@ -290,6 +290,14 @@ What is compared (the client's check.sh runs both, ~10 s):
   screen ~3 s later and the attract demos at other times still. The oracle's full runs,
   which keep the hardware's timing, stay aligned with the cores (offset 0.18 s) all along,
   so the drift is the contract's timing, not the sound.
+- **Oracle full runs with the Z80** (`nmd_oracle_main(argc, argv, game)`: the original 68000
+  code, the game's Z80 program on the engine's coroutine; the Sonic 1 client's `s1-oracle`):
+  the 68000's writes at their cycle times, the DAC from the Z80, the same timing as the
+  hardware. Sonic 1's title, "SEGA" voice and four demos (46 s) correlate 0.935 with Genesis
+  Plus GX and 0.908 with BlastEm (threshold 0.88); the cores agree at 0.955; without the Z80,
+  0.79. This found the Z80 waiting, in the oracle, for the 68000's last YM2612 write of the
+  frame (in VBlank, ~85 % into the frame): the DAC held one value for 14 ms at a time
+  (strong sub-40 Hz content). The Z80 now stops only while the 68000 holds BUSREQ.
 
 ## Reference emulators
 
@@ -345,6 +353,6 @@ single routine (`VInt`) gives the same trace from the same captured state.
 | Hybrid execution, both directions, idle loop | done |
 | Fuzzing captured states within valid ranges (`nmd-statefuzz`) | done |
 | Scripted input for captures in hybrid runs | to do |
-| Z80 in the oracle | to do (full runs have no Z80: no DAC) |
+| Z80 in the oracle | done: full runs run a game's Z80 program (`nmd_oracle_main(game)`) |
 | Sound: YM2612, PSG, Z80 coroutine, host audio, WAV | done (first version) |
 | Sound checks against the reference emulators | `sndcmp.py`, run by hand (test ROM, full runs) |

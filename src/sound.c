@@ -86,17 +86,58 @@ static uint32_t cpu_time(void)
 
 void sound_ym_write(unsigned port, uint8_t v, int32_t when)
 {
-    if (when < 0) {
-        /* The 68000 holds the Z80's bus to reach the YM2612: the Z80 waits until it is done. */
-        uint32_t t = cpu_time();
-        push_event(t, SND_YM, (uint8_t)(port & 3), v);
-        if (t + CLOCKS_PER_SAMPLE > S.cpu_bus_end) S.cpu_bus_end = t + CLOCKS_PER_SAMPLE;
-        return;
-    }
-    push_event((uint32_t)when, SND_YM, (uint8_t)(port & 3), v);
+    push_event(when < 0 ? cpu_time() : (uint32_t)when, SND_YM, (uint8_t)(port & 3), v);
 }
 
-uint32_t sound_cpu_bus_end(void) { return S.cpu_bus_end; }
+/* The 68000's time now, without advancing the write cursor. */
+static uint32_t cpu_now(void)
+{
+    uint32_t end = sound_frame_clocks() - 1, t = cpu_clock ? cpu_clock() : S.cpu_cursor;
+    return t < end ? t : end;
+}
+
+/*
+ * The 68000's BUSREQ, held and released: the Z80 is stopped meanwhile (and the 68000's
+ * YM2612 writes, made then, cannot meet the Z80's at the chip's address latch). Kept as
+ * intervals of this frame, at the 68000's time: its cycles in the oracle's full runs, the
+ * write cursor in the engine (the writes made while held lie inside).
+ */
+void sound_bus_held(bool held)
+{
+    uint32_t t = cpu_now();
+    if (held) {
+        if (S.bus_open) return;
+        S.bus_open = true;
+        S.bus_start = t;
+        return;
+    }
+    if (!S.bus_open) return;
+    S.bus_open = false;
+    if (S.bus_count == SND_BUS_MAX) {                 /* merge into the last */
+        S.bus_end[SND_BUS_MAX - 1] = t;
+        return;
+    }
+    S.bus_begin[S.bus_count] = S.bus_start;
+    S.bus_end[S.bus_count] = t;
+    S.bus_count++;
+}
+
+uint32_t sound_z80_advance(uint32_t from, uint32_t run)
+{
+    uint32_t t = from;
+    for (unsigned i = 0; i < S.bus_count; i++) {
+        uint32_t b = S.bus_begin[i], e = S.bus_end[i];
+        if (e <= t) continue;
+        if (t < b) {                                  /* running up to the hold */
+            uint32_t gap = b - t;
+            if (run <= gap) return t + run;
+            t += gap;
+            run -= gap;
+        }
+        t = e;                                        /* stopped through it */
+    }
+    return t + run;
+}
 
 void sound_psg_write(uint8_t v, int32_t when)
 {
@@ -177,7 +218,9 @@ void sound_end_frame(void)
     while (S.head < S.count) apply(&S.events[S.head++]);
     S.next_sample -= frame;
     S.count = S.head = 0;
-    S.cpu_cursor = S.cpu_bus_end = 0;
+    S.cpu_cursor = 0;
+    S.bus_count = 0;
+    if (S.bus_open) S.bus_start = 0;                  /* still held: from the next frame's start */
 
     const nmd_host *h = &NMD.cfg.host;
     if (h->push_audio && S.out_count) h->push_audio(h->user, S.out, S.out_count);
