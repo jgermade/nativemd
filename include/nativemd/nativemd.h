@@ -56,12 +56,14 @@ typedef struct nmd_config {
     bool           early_display;
     /*
      * A wide picture (a mod; docs/mods.md): in H40, the renderer draws this many pixels
-     * (321-424, a multiple of 8) instead of 320; 0 = the hardware's width. Nothing else
-     * changes: VRAM, registers and timing are the same, only more of the planes is shown.
-     * Sprites: X is 9 bits (screen X = X - 128 reaches 383), so X values 1-47 (always off
-     * screen on hardware) are taken as the right edge's (screen X 384-431); X = 0 still
-     * masks. Two-cell vertical scroll repeats its last column past 320. The per-line
-     * sprite and dot limits scale with the width.
+     * (336-424, a multiple of 16) instead of 320; 0 = the hardware's width. The 320-pixel
+     * view sits in the middle, with (width - 320) / 2 more on each side: more of the planes
+     * (scrolled as the view) and sprites whose 9-bit X reaches there (X 128 - that much to
+     * 447 + that much: up to 52 px each side at 424). Nothing else changes: VRAM, registers
+     * and timing are the same. The window plane stays in the 320 view; two-cell vertical
+     * scroll extends its edge columns; the left-column blank is off; the per-line sprite
+     * and dot limits scale with the width. The game decides what to draw there (its tile
+     * streaming, object ranges, sprite culling: game mods).
      */
     unsigned       width;
 } nmd_config;

@@ -30,7 +30,7 @@ weakening the verification. Draft; the first one to build is widescreen.
 
 | Capability | What the engine does | Off |
 |---|---|---|
-| Wide picture | `nmd_config.width` > 320 (up to 424, multiple of 8): the renderer draws planes, window and sprites over the wider line; plane wrap as on hardware (H40 planes are 512 px wide: up to 496 visible with no repeat); sprite X range widened (screen X = sprite X - 128, up to width); the HUD / host scale for the new aspect | 320 / 256 from the VDP's H40 / H32 |
+| Wide picture | `nmd_config.width` > 320 (336-424, multiple of 16): the 320-pixel view in the middle, (width - 320) / 2 more on each side: planes scrolled as the view (H40 planes are 512 px wide: no repeat up to 496), sprites where their 9-bit X reaches (X 128 - side .. 447 + side: up to 52 px a side at 424, with X = 0 still the mask), the window plane in the view only; the host's window for the new aspect | 320 / 256 from the VDP's H40 / H32 |
 | Sprite limits | per-line sprite and dot limits raised (no flicker) | the VDP's 20 / 320 (H40) |
 | Art overrides | tiles / palettes replaced at DMA / VRAM-write time from files keyed by source address (ROM offset) | none |
 | Input read early | (game mod below; the engine needs nothing) | |
@@ -38,11 +38,17 @@ weakening the verification. Draft; the first one to build is widescreen.
 The wide picture changes nothing in VRAM, VDP registers or timing: only the renderer reads
 more of the planes than the VDP would. A game that never asks for more width is unaffected.
 
+Centred, not extended to the right (decided 2026-12-01, after a first version that extended
+to the right): the game's camera, level limits and collision need no change at all (the
+player stays centred), and sprites need no wrap-around trick (to the right only, X past 383
+would not fit 9 bits). What the game must do for it is draw the planes and keep / show
+objects over the wider view.
+
 ## Game-level mods (Sonic 1)
 
 | Mod | Hooks (where in the client) | Notes |
 |---|---|---|
-| `widescreen` | camera: Sonic centred at width / 2 instead of 160 (ScrollHoriz), level limits (right edge - width); tile streaming: LoadTilesAsYouMove / DrawChunks draw columns up to camera + width + 16; objects: ObjPosLoad's load window and `out_of_range` (128 + 320 + 192 -> 128 + width + 192), BuildSprites' X culling; screens drawn for 320 (title, special stage, ending, continue, level select): centred with borders, or widened where the art allows; HUD stays at the left | ~70 places use 320 / 160 / the culling window (23 files): each one reviewed, most need the hook, some (menus) only centring |
+| `widescreen` | tile streaming: LoadTilesAsYouMove / DrawChunks draw the columns of the wider view (camera - side - 16 .. camera + 320 + side + 16); objects: ObjPosLoad's load window and `out_of_range` widened by the side, BuildSprites' X culling (the side on each edge); the HUD moved left by the side (its sprites are screen-fixed); screens drawn for 320 (title, special stage, ending, continue, level select): left as they are (the sides show what the planes hold) or blanked | no camera change; ~70 places mention 320 / 160 / the culling window (23 files): each reviewed, few need a hook |
 | `fixbugs` | the disassembly's `FixBugs` branches, one switch each or grouped (sound, collision, debug mode, art) | the C already notes every FixBugs = 0 choice |
 | `input-early` | ReadJoypads also at the start of the main loop's frame (before the game's logic): one frame less input lag | demos read recorded input: off in demo mode |
 | `art` | replacement art / palettes through the engine's overrides | |
@@ -57,10 +63,9 @@ more of the planes than the VDP would. A game that never asks for more width is 
 
 ## Widescreen first: steps
 
-1. Engine: `nmd_config.width`; renderer over the wider line (planes, window, sprites, the
-   sprite limits as a separate switch); framebuffer wider; host window aspect; tests
-   (`test_render`: a wide picture of known planes and sprites).
-2. Client: the mod switches (`mods.c`, `--mod` in s1-play / s1-hybrid), the camera and tile
-   streaming in levels (GHZ first), object load / delete windows, BuildSprites culling.
+1. Engine (done 2026-12-01): `nmd_config.width`, centred; renderer, framebuffer stride,
+   host window, `--width` on play and hybrid runs; `test_render`'s wide case.
+2. Client: the mod switch (`--width` > 320 turns `widescreen` on), tile streaming in levels
+   (GHZ first), object load / delete windows, BuildSprites culling, the HUD.
 3. Every zone, then the special stage and the screens drawn for 320.
 4. `scripts/mods.sh`; screenshots; record.

@@ -76,17 +76,20 @@ static void test_wide(void)
 {
     setup_width = 400;
     setup();
-    put16(0xE000 + 45 * 2, 0x0002);                      /* plane B (45,0): tile 2, x 360-367 */
-    sprite(0, 128 + 40, 0, 1, 0x2003, 10);              /* X 10: the right edge's, x 394 */
-    sprite(1, 128 + 50, 0, 0, 0x2003, 128 + 72);        /* an ordinary one at x 72 */
+    put16(0xE000 + 41 * 2, 0x0002);                      /* plane B (41,0): view x 328-335, picture x 368-375 */
+    put16(0xE000 + 63 * 2, 0x0002);                      /* plane B (63,0): view x -8..-1, picture x 32-39 */
+    sprite(0, 128 + 40, 0, 1, 0x2003, 128 + 340);       /* view x 340: picture x 380 */
+    sprite(1, 128 + 50, 0, 2, 0x2003, 128 - 30);        /* view x -30: picture x 10 */
+    sprite(2, 128 + 60, 0, 0, 0x2003, 128 + 72);        /* an ordinary one: picture x 112 */
     nmd_run_frames(1);
     int w, h;
     nmd_framebuffer(&w, &h);
     CHECK(w == 400 && h == 224, "wide: %dx%d", w, h);
-    CHECK(pixel(360, 0) == GREEN && pixel(359, 0) == BLUE && pixel(399, 0) == BLUE, "wide: plane past x 320");
-    CHECK(pixel(394, 40) == WHITE && pixel(399, 40) == WHITE && pixel(393, 40) == BLUE, "wide: sprite X 10 at x 394");
-    CHECK(pixel(0, 40) == BLUE && pixel(8, 40) == BLUE, "wide: nothing at the left for X 10");
-    CHECK(pixel(72, 50) == WHITE, "wide: ordinary sprite");
+    CHECK(pixel(368, 0) == GREEN && pixel(367, 0) == BLUE && pixel(376, 0) == BLUE, "wide: plane right of the view");
+    CHECK(pixel(32, 0) == GREEN && pixel(31, 0) == BLUE && pixel(40, 0) == BLUE, "wide: plane left of the view (wrapping): %08X %08X %08X", pixel(31, 0), pixel(32, 0), pixel(40, 0));
+    CHECK(pixel(380, 40) == WHITE && pixel(387, 40) == WHITE && pixel(379, 40) == BLUE, "wide: sprite right of the view");
+    CHECK(pixel(10, 50) == WHITE && pixel(9, 50) == BLUE, "wide: sprite left of the view");
+    CHECK(pixel(112, 60) == WHITE && pixel(72, 60) == BLUE, "wide: ordinary sprite, shifted with the view");
     setup_width = 0;
 }
 
