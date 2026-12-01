@@ -47,14 +47,16 @@ typedef struct { uint8_t col, pri, tr; uint32_t argb; } px;
 static px pack_pixel(const pack_entry *e, uint8_t pal, uint8_t p, uint8_t pri, unsigned row, unsigned col)
 {
     px r = { 0, pri, 0, 0 };
-    unsigned alpha = pack_entry_alpha(e);
+    unsigned alpha;
     if (pack_entry_has_image(e)) {
+        alpha = pack_entry_alpha(e, 0);
         uint32_t img = pack_entry_pixel(e, row, col);
         alpha = alpha * (img >> 24) / 255;
         r.argb = img | 0xFF000000u;
         if (alpha) r.col = p ? (uint8_t)(pal + p) : (uint8_t)(pal + 1);   /* drawn, even on index 0 */
-    } else if (p && alpha) {
-        r.col = (uint8_t)(pal + p);
+    } else {
+        alpha = pack_entry_alpha(e, p);
+        if (p && alpha) r.col = (uint8_t)(pal + p);
     }
     r.tr = (uint8_t)(255 - alpha);
     return r;

@@ -2,7 +2,8 @@
  * pack.c - art packs: the renderer draws some 8x8 tiles differently (docs/mods.md, "Art
  * overrides", kind A). An entry is keyed by a tile's pattern (its 32 bytes, 4 bits a pixel)
  * and optionally a palette line; it gives either a replacement image (8x8 true colour with
- * alpha) or only an alpha for the tile's own colours. Nothing here is machine state: VRAM,
+ * alpha) or only an alpha for the tile's own colours (one per colour index: a sprite's
+ * highlights can stay opaque while its body is see-through). Nothing here is machine state: VRAM,
  * CRAM and the game are untouched, only the picture differs. With no entry registered the
  * renderer takes its original path.
  *
@@ -18,7 +19,7 @@
 typedef struct pack_entry {
     uint8_t  pattern[32];
     int      palette;           /* 0-3, or -1: any line */
-    uint8_t  alpha;             /* applied to the tile's pixels (0-255) */
+    uint8_t  alpha[16];         /* by the pixel's colour index (0-255); an image: [0] for all */
     bool     has_image;
     uint32_t image[64];         /* 0xAARRGGBB, row-major, unflipped */
 } pack_entry;
@@ -53,14 +54,21 @@ static pack_entry *add(const uint8_t pattern[32], int palette)
     memset(e, 0, sizeof *e);
     memcpy(e->pattern, pattern, 32);
     e->palette = palette;
-    e->alpha = 255;
+    memset(e->alpha, 255, sizeof e->alpha);
     return e;
 }
 
 void nmd_pack_alpha(const uint8_t pattern[32], int palette, uint8_t alpha)
 {
     pack_entry *e = add(pattern, palette);
-    e->alpha = alpha;
+    memset(e->alpha, alpha, sizeof e->alpha);
+    invalidate();
+}
+
+void nmd_pack_alphas(const uint8_t pattern[32], int palette, const uint8_t alpha[16])
+{
+    pack_entry *e = add(pattern, palette);
+    memcpy(e->alpha, alpha, sizeof e->alpha);
     invalidate();
 }
 
@@ -105,7 +113,7 @@ const pack_entry *pack_lookup(unsigned tile, unsigned palette)
     return s->line[palette & 3];
 }
 
-uint8_t pack_entry_alpha(const pack_entry *e) { return e->alpha; }
+uint8_t pack_entry_alpha(const pack_entry *e, unsigned index) { return e->alpha[index & 15]; }
 
 bool pack_entry_has_image(const pack_entry *e) { return e->has_image; }
 

@@ -153,6 +153,8 @@ void nmd_wide_blank(unsigned left, unsigned right);
  * are untouched; with no entry the picture is the VDP's.
  */
 void nmd_pack_alpha(const uint8_t pattern[32], int palette, uint8_t alpha);
+/* nmd_pack_alpha with one alpha per colour index 0-15 (e.g. highlights opaque, the rest see-through). */
+void nmd_pack_alphas(const uint8_t pattern[32], int palette, const uint8_t alpha[16]);
 void nmd_pack_image(const uint8_t pattern[32], int palette, const uint32_t argb[64]);
 void nmd_pack_clear(void);
 bool nmd_pack_active(void);

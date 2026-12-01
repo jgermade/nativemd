@@ -98,6 +98,20 @@ bool nmd_pack_load(const char *dir)
                 nmd_pack_alpha(pattern, pl, (uint8_t)alpha);
                 entries++;
             }
+        } else if (!strcmp(kind, "alphas")) {
+            int v[16], m = sscanf(line, "%*s %*s %*s %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d",
+                                  &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7], &v[8], &v[9],
+                                  &v[10], &v[11], &v[12], &v[13], &v[14], &v[15]);
+            uint8_t a[16];
+            bool good = m == 16;
+            for (int i = 0; good && i < 16; i++) { good = v[i] >= 0 && v[i] <= 255; a[i] = (uint8_t)v[i]; }
+            if (!good) {
+                fprintf(stderr, "%s:%d: alphas: 16 values 0-255 (colour indices 0-15)\n", path, n);
+                ok = false;
+            } else {
+                nmd_pack_alphas(pattern, pl, a);
+                entries++;
+            }
         } else if (!strcmp(kind, "image")) {
             int m = sscanf(line, "%*s %*s %*s %511s %d %d %d", file, &x, &y, &alpha);
             const image *im = m >= 3 ? load_image(dir, file) : NULL;
@@ -121,7 +135,7 @@ bool nmd_pack_load(const char *dir)
                 entries++;
             }
         } else {
-            fprintf(stderr, "%s:%d: unknown entry '%s' (alpha, image)\n", path, n, kind);
+            fprintf(stderr, "%s:%d: unknown entry '%s' (alpha, alphas, image)\n", path, n, kind);
             ok = false;
         }
     }

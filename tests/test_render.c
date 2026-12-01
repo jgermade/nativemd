@@ -165,6 +165,13 @@ static void test_pack(void)
     CHECK(pixel(16, 0) == BLUE && pixel(23, 0) == 0xFFFFFF00u, "pack: image (its alpha 0 hides the tile's own pixel): %08X %08X", pixel(16, 0), pixel(23, 0));
     CHECK(pixel(24, 0) == 0xFFFFFF00u && pixel(31, 0) == BLUE, "pack: image flipped as the tile");
 
+    uint8_t by_index[16];
+    memset(by_index, 255, sizeof by_index);
+    by_index[4] = 64;                                   /* colour 4 (green) at 64, the rest opaque */
+    nmd_pack_alphas(green, 0, by_index);
+    nmd_run_frames(1);
+    CHECK(pixel(0, 0) == mix(GREEN, WHITE, 64), "pack: alpha by colour index: %08X", pixel(0, 0));
+
     nmd_pack_clear();
     nmd_run_frames(1);
     CHECK(pixel(0, 0) == GREEN && pixel(16, 0) == RED && !nmd_pack_active(), "pack: cleared");

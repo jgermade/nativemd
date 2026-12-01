@@ -136,7 +136,8 @@ the renderer sees, the tile's pattern (its 32 bytes) and optionally its palette 
 a ROM address.
 
 - Engine (`src/pack.c`, `nativemd.h`): `nmd_pack_alpha(pattern, line, alpha)` (the tile's
-  own colours, blended), `nmd_pack_image(pattern, line, argb[64])` (an 8x8 true-colour
+  own colours, blended; `nmd_pack_alphas`: one alpha per colour index, e.g. highlights
+  opaque), `nmd_pack_image(pattern, line, argb[64])` (an 8x8 true-colour
   replacement with alpha, flipped as the tile), `nmd_pack_clear`. A cache of the 2048 VRAM
   tiles re-resolves a tile when its 32 bytes change (no VRAM write path involved). The
   renderer: with no entry, the VDP's composition unchanged (same pictures, checked by
@@ -145,7 +146,8 @@ a ROM address.
   sprite's pixel; with a pack, the first sprite pixel behind a translucent one is kept too,
   so a see-through sprite shows the sprite behind it. Not machine state.
 - Harness: `--pack DIR` (hybrid and play) reads `DIR/pack.txt` (`harness/pack_load.c`):
-  `alpha PATTERN LINE ALPHA` and `image PATTERN LINE FILE X Y [ALPHA]` (PNG via stb_image).
+  `alpha PATTERN LINE ALPHA`, `alphas PATTERN LINE A0 .. A15` and
+  `image PATTERN LINE FILE X Y [ALPHA]` (PNG via stb_image).
 - `test_render`: alpha over the backdrop / plane B / a sprite, a palette line's entry, an
   image (its alpha 0 hides the tile's pixel; flips), a sprite behind a translucent one,
   clearing.
