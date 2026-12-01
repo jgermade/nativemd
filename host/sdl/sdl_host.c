@@ -177,7 +177,7 @@ static void draw_hud(nmd_sdl *s)
         SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE);
     }
     SDL_SetRenderDrawColor(r, 0, 0, 0, 255);
-    SDL_RenderSetLogicalSize(r, 320, s->tex_h);
+    SDL_RenderSetLogicalSize(r, s->tex_w > 320 ? s->tex_w : 320, s->tex_h);
 }
 
 static void measure_fps(nmd_sdl *s)
@@ -271,12 +271,13 @@ static void draw(nmd_sdl *s, const uint32_t *argb, int width, int height)
                                        SDL_TEXTUREACCESS_STREAMING, width, height);
         s->tex_w = width;
         s->tex_h = height;
-        SDL_RenderSetLogicalSize(s->renderer, 320, height);   /* 4:3 either way: H32 stretched */
+        SDL_RenderSetLogicalSize(s->renderer, width > 320 ? width : 320, height);   /* H32 stretched to 320 */
     }
     uint64_t t0 = SDL_GetPerformanceCounter();
-    SDL_UpdateTexture(s->texture, NULL, argb, 320 * (int)sizeof *argb);
+    SDL_UpdateTexture(s->texture, NULL, argb, NMD_FB_STRIDE * (int)sizeof *argb);
     SDL_RenderClear(s->renderer);
-    SDL_Rect src = { 0, 0, width, height }, dst = { 0, 0, 320, height };
+    int lw = width > 320 ? width : 320;
+    SDL_Rect src = { 0, 0, width, height }, dst = { 0, 0, lw, height };
     SDL_RenderCopy(s->renderer, s->texture, &src, &dst);
     if (hud_on()) draw_hud(s);                          /* Caps Lock on: the HUD */
     s->fd_upload = SDL_GetPerformanceCounter() - t0;
@@ -545,6 +546,15 @@ nmd_host nmd_sdl_host(nmd_sdl *s)
 }
 
 bool nmd_sdl_quit_requested(const nmd_sdl *s) { return s->quit; }
+
+void nmd_sdl_set_width(nmd_sdl *s, int width)
+{
+    if (width <= 320 || s->fullscreen) return;
+    int w, h;
+    SDL_GetWindowSize(s->window, &w, &h);
+    SDL_SetWindowSize(s->window, w * width / 320, h);
+    SDL_SetWindowPosition(s->window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+}
 
 void nmd_sdl_close(nmd_sdl *s)
 {

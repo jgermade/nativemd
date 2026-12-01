@@ -54,6 +54,16 @@ typedef struct nmd_config {
      * its HINTs) placed after VINT rather than before; traces differ from the contract's.
      */
     bool           early_display;
+    /*
+     * A wide picture (a mod; docs/mods.md): in H40, the renderer draws this many pixels
+     * (321-424, a multiple of 8) instead of 320; 0 = the hardware's width. Nothing else
+     * changes: VRAM, registers and timing are the same, only more of the planes is shown.
+     * Sprites: X is 9 bits (screen X = X - 128 reaches 383), so X values 1-47 (always off
+     * screen on hardware) are taken as the right edge's (screen X 384-431); X = 0 still
+     * masks. Two-cell vertical scroll repeats its last column past 320. The per-line
+     * sprite and dot limits scale with the width.
+     */
+    unsigned       width;
 } nmd_config;
 
 /*
@@ -112,8 +122,11 @@ uint16_t      *nmd_vsram(void);      /* 40 words */
 uint8_t       *nmd_vdp_regs(void);   /* 24 bytes */
 uint8_t       *nmd_z80_ram(void);    /* 8 KB   */
 const uint8_t *nmd_rom(size_t *size);
-/* The picture of the last frame (render.c): 0xFFRRGGBB pixels, rows of 320; width 320
- * (H40) or 256 (H32), height 224 or 240 (the active lines). */
+/* The picture of the last frame (render.c): 0xFFRRGGBB pixels, rows NMD_FB_STRIDE pixels
+ * apart; width 320 (H40) or 256 (H32), or nmd_config.width (a wide picture), height 224
+ * or 240 (the active lines). */
+#define NMD_FB_STRIDE 424
+#define NMD_WIDTH_MAX 424
 const uint32_t *nmd_framebuffer(int *width, int *height);
 
 /*

@@ -24,6 +24,8 @@ typedef struct nmd_sdl nmd_sdl;
  * (message on stderr). */
 nmd_sdl *nmd_sdl_open(const char *title, const char *region, int scale, bool fullscreen, bool vsync,
                       nmd_video video);
+/* A wide picture (nmd_config.width > 320): the window's width for it at the same scale. */
+void     nmd_sdl_set_width(nmd_sdl *s, int width);
 nmd_host nmd_sdl_host(nmd_sdl *s);        /* present_frame, poll_pad, time_us, push_audio */
 bool     nmd_sdl_quit_requested(const nmd_sdl *s);
 void     nmd_sdl_close(nmd_sdl *s);

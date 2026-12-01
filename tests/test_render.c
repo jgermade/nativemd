@@ -28,12 +28,14 @@ static uint8_t rom[0x1000];
 static uint8_t *vram, *reg;
 static uint16_t *cram, *vsram;
 
+static unsigned setup_width;                           /* nmd_config.width (0: the hardware's) */
+
 static void setup(void)
 {
     memset(rom, 0, sizeof rom);
     memcpy(rom + 0x100, "SEGA MEGA DRIVE ", 16);
     rom[0x004 + 2] = 0x02;                              /* reset PC $200 */
-    nmd_config cfg = { .video = NMD_VIDEO_NTSC };
+    nmd_config cfg = { .video = NMD_VIDEO_NTSC, .width = setup_width };
     if (!nmd_init(&cfg, &game, rom, sizeof rom)) { fprintf(stderr, "init failed\n"); exit(2); }
     vram = nmd_vram(); reg = nmd_vdp_regs(); cram = nmd_cram(); vsram = nmd_vsram();
     reg[1] = 0x44;                                      /* display on, mode 5, 224 lines */
@@ -66,7 +68,26 @@ static uint32_t pixel(int x, int y)
 {
     int w, h;
     const uint32_t *fb = nmd_framebuffer(&w, &h);
-    return fb[y * 320 + x];
+    return fb[y * NMD_FB_STRIDE + x];
+}
+
+/* A wide picture (nmd_config.width, a mod): more of the plane; sprites past X 383. */
+static void test_wide(void)
+{
+    setup_width = 400;
+    setup();
+    put16(0xE000 + 45 * 2, 0x0002);                      /* plane B (45,0): tile 2, x 360-367 */
+    sprite(0, 128 + 40, 0, 1, 0x2003, 10);              /* X 10: the right edge's, x 394 */
+    sprite(1, 128 + 50, 0, 0, 0x2003, 128 + 72);        /* an ordinary one at x 72 */
+    nmd_run_frames(1);
+    int w, h;
+    nmd_framebuffer(&w, &h);
+    CHECK(w == 400 && h == 224, "wide: %dx%d", w, h);
+    CHECK(pixel(360, 0) == GREEN && pixel(359, 0) == BLUE && pixel(399, 0) == BLUE, "wide: plane past x 320");
+    CHECK(pixel(394, 40) == WHITE && pixel(399, 40) == WHITE && pixel(393, 40) == BLUE, "wide: sprite X 10 at x 394");
+    CHECK(pixel(0, 40) == BLUE && pixel(8, 40) == BLUE, "wide: nothing at the left for X 10");
+    CHECK(pixel(72, 50) == WHITE, "wide: ordinary sprite");
+    setup_width = 0;
 }
 
 int main(void)
@@ -126,6 +147,7 @@ int main(void)
     nmd_run_frames(1);
     CHECK(pixel(16, 0) == BLUE && pixel(100, 100) == BLUE, "display off: backdrop");
 
+    test_wide();
     nmd_shutdown();
     if (failures) { fprintf(stderr, "%d failure(s)\n", failures); return 1; }
     printf("test_render: ok\n");

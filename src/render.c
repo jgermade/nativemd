@@ -26,7 +26,12 @@ static uint32_t rgb(uint16_t c)
 }
 
 static bool h40(void) { return (V.reg[12] & 0x81) != 0; }
-unsigned vdp_width(void) { return h40() ? 320 : 256; }
+unsigned vdp_width(void)
+{
+    if (!h40()) return 256;
+    unsigned w = NMD.cfg.width;
+    return w > 320 && w <= NMD_WIDTH_MAX ? w & ~7u : 320;
+}
 
 /* One layer's pixel: palette index (0-63, 0 in a line = transparent) and priority. */
 typedef struct { uint8_t col, pri; } px;
@@ -65,7 +70,7 @@ static void draw_plane(unsigned line, int which, px *out, unsigned width)
     bool cols = (V.reg[11] & 4) != 0;                   /* two-cell vertical scroll */
     unsigned wmask = w * 8 - 1, hmask = h * 8 - 1, vs = V.vsram[which] & 0x3FF;
     for (unsigned x = 0; x < width;) {
-        if (cols) vs = V.vsram[((x >> 4) * 2 + (unsigned)which) % 40] & 0x3FF;
+        if (cols) vs = V.vsram[(((x >> 4) < 20 ? x >> 4 : 19) * 2 + (unsigned)which) % 40] & 0x3FF;
         unsigned pxl = (x - hs) & wmask, pyl = (line + vs) & hmask;
         uint16_t name = be16(V.vram + ((base + ((pyl >> 3) * w + (pxl >> 3)) * 2) & 0xFFFF));
         unsigned row = (name & 0x1000) ? 7 - (pyl & 7) : (pyl & 7);
@@ -104,7 +109,8 @@ static void draw_sprites(unsigned line, px *out, unsigned width)
 {
     bool wide = h40();
     unsigned sat = (V.reg[5] & (wide ? 0x7Eu : 0x7Fu)) << 9;
-    unsigned max_total = wide ? 80 : 64, max_line = wide ? 20 : 16, max_dots = width;
+    unsigned max_total = wide ? 80 : 64, max_line = wide ? 20 * width / 320 : 16, max_dots = width;
+    int wrap = width > 384 ? (int)width - 384 + 32 : 0; /* a wide picture: X 1..wrap-1 is the right edge's */
     unsigned index = 0, on_line = 0, dots = 0;
     bool nonzero_x = false, masked = false;
     memset(out, 0, width * sizeof *out);
@@ -126,6 +132,7 @@ static void draw_sprites(unsigned line, px *out, unsigned width)
                 dots++;
                 if (masked) continue;
                 int x = (int)xraw - 128 + (int)sx;
+                if (wrap && xraw != 0 && (int)xraw < wrap) x += 512;
                 if (x < 0 || x >= (int)width || out[x].col) continue;
                 unsigned col = (name & 0x0800) ? hcells * 8 - 1 - sx : sx;
                 unsigned tile = (name & 0x7FF) + (col >> 3) * vcells + (row >> 3);
@@ -156,7 +163,7 @@ void vdp_render_line(unsigned line)
         for (unsigned x = 0; x < NMD_FB_WIDTH; x++) row[x] = backdrop;
         return;
     }
-    px a[320], b[320], s[320];
+    px a[NMD_FB_WIDTH], b[NMD_FB_WIDTH], s[NMD_FB_WIDTH];
     draw_plane(line, 1, b, width);
     draw_plane(line, 0, a, width);
     draw_window(line, a, width);

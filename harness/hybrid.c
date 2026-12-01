@@ -47,7 +47,7 @@ static void present(void *user, uint64_t frame, const uint32_t *argb, int width,
         fprintf(frame_hashes, "%llu %016llx\n", (unsigned long long)frame + 1, (unsigned long long)h);
     }
     for (int i = 0; i < nshots; i++)
-        if (shots[i].frame == frame + 1 && !nmd_png_write(shots[i].path, argb, width, height, 320))
+        if (shots[i].frame == frame + 1 && !nmd_png_write(shots[i].path, argb, width, height, NMD_FB_STRIDE))
             fprintf(stderr, "nmd-hybrid: cannot write %s\n", shots[i].path);
 }
 
@@ -68,6 +68,7 @@ int nmd_hybrid_main(int argc, char **argv, const nmd_game *game)
     bool native = false;                                /* --native: no oracle, missing C is fatal */
     bool no_c = false;                                  /* --no-c: no 68000 C (Z80 program and chips stay) */
     bool early = false;                                 /* --early-display (nativemd.h) */
+    unsigned width = 0;                                 /* --width: a wide picture (nmd_config.width) */
     nmd_rom_writes rom_writes = NMD_ROM_WRITES_IGNORE;
     nmd_video video = NMD_VIDEO_NTSC;
     bool overseas = false;
@@ -87,6 +88,7 @@ int nmd_hybrid_main(int argc, char **argv, const nmd_game *game)
         else if (!strcmp(a, "--max-cycles") && v) { max_cycles = strtoull(v, NULL, 10); i++; }
         else if (!strcmp(a, "--native"))         native = true;
         else if (!strcmp(a, "--early-display"))  early = true;
+        else if (!strcmp(a, "--width") && v)      { width = (unsigned)atoi(v); i++; }
         else if (!strcmp(a, "--no-c"))           no_c = true;
         else if (!strcmp(a, "--wav") && v)        { wav_path = v; i++; }
         else if (!strcmp(a, "--frame-hashes") && v) {
@@ -116,7 +118,7 @@ int nmd_hybrid_main(int argc, char **argv, const nmd_game *game)
         fprintf(stderr, "usage: nmd-hybrid ROM --frames N --idle START:END [--sym FILE] [--input FILE] "
                         "[--trace FILE] [--state-out FILE] [--max-cycles N] [--rom-writes ignore|fatal] "
                         "[--screenshot N:FILE.png]... [--region jp|us|eu] [--native] [--state FILE --pc ADDR] "
-                        "[--wav FILE] [--no-c] [--frame-hashes FILE] [--early-display]\n");
+                        "[--wav FILE] [--no-c] [--frame-hashes FILE] [--early-display] [--width N]\n");
         return 2;
     }
 
@@ -148,7 +150,7 @@ int nmd_hybrid_main(int argc, char **argv, const nmd_game *game)
     }
     nmd_null_host host = { .script = { pads[0], pads[1] }, .script_len = { npads, npads } };
     nmd_config cfg = { .video = video, .overseas = overseas, .host = nmd_null_host_make(&host), .rom_writes = rom_writes,
-                       .early_display = early,
+                       .early_display = early, .width = width,
                        .no_render = nshots == 0 && !frame_hashes };   /* draw only for pictures */
     if (wav_path && !nmd_null_host_wav_open(&host, &cfg.host, wav_path)) { perror(wav_path); return 2; }
     null_present = cfg.host.present_frame;
