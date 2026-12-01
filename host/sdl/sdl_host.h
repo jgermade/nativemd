@@ -6,7 +6,7 @@
  * Keys: arrows = D-pad, A / S / D = A / B / C, Z / X / C = X / Y / Z, Enter = Start,
  * Alt+Enter (Cmd+Enter on macOS) = fullscreen, P = pause, Tab (held) = fast forward,
  * Caps Lock on = HUD (frame rate, region and rate, VSync, display refresh; the frame rate is
- * always in the title), V = VSync on / off, M = mute, Esc = quit. X / Y / Z / Mode reach games once io.c has the 6-button protocol.
+ * always in the title), V = VSync on / off, F = frame delay on / off, M = mute, Esc = quit. X / Y / Z / Mode reach games once io.c has the 6-button protocol.
  * Controllers: D-pad or left stick, A / B / X = A / B / C, LB / Y / RB = X / Y / Z,
  * Back = Mode, Start.
  */

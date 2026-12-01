@@ -210,7 +210,14 @@ finds SDL2.
 routine table and idle loop (the Sonic 1 client's `s1-play`). Keys: arrows, A / S / D =
 A / B / C, Z / X / C = X / Y / Z (games see them once `io.c` has the 6-button protocol),
 Enter = Start, Alt+Enter (Cmd+Enter on macOS) = fullscreen, P = pause, Tab (held) = fast
-forward, Caps Lock = HUD, V = VSync, M = mute, Esc = quit.
+forward, Caps Lock = HUD, V = VSync, F = frame delay, M = mute, Esc = quit.
+
+Frame delay (on by default; F, or `NMD_FRAME_DELAY=0` at start): with VSync pacing the game,
+the host waits after each refresh for most of the period, then reads the pad and computes
+the next frame (~1 ms) just before the next refresh, so a press shows up to a period
+sooner. The wait is the period less the costliest of the last 60 frames (x1.5) and a
+margin that grows by 1 ms at each missed refresh (a frame shown twice) and shrinks slowly
+without. The HUD shows the wait and the missed refreshes; they are printed at exit.
 
 Sound goes to an SDL audio queue (48 kHz; the device's buffer: 256 samples). The engine
 makes a frame's sound at once, so the queue holds that and a margin: it aims at 20 ms to

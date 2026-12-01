@@ -49,7 +49,7 @@ int nmd_play_main(int argc, char **argv, const nmd_game *game, const char *defau
                         "[--idle START:END] [--sym FILE] [--frames N] [--max-cycles N] [--native]\n"
                         "  --region  jp (60 Hz, Japan), us (60 Hz, default), eu (50 Hz; --pal)\n"
                         "keys: arrows, A/S/D = A/B/C, Z/X/C = X/Y/Z, Enter = Start, P = pause, "
-                        "Tab = fast forward, Caps Lock = HUD (FPS, vsync, rate), V = vsync, M = mute, Alt+Enter (Cmd+Enter) = fullscreen, "
+                        "Tab = fast forward, Caps Lock = HUD (FPS, vsync, rate), V = vsync, F = frame delay, M = mute, Alt+Enter (Cmd+Enter) = fullscreen, "
                         "Esc = quit\n", argv[0]);
         return 2;
     }
