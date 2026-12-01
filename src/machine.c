@@ -129,6 +129,17 @@ static bool take_interrupt(unsigned level, uint32_t vector)
 }
 
 static void hint_dispatch(void) { (void)take_interrupt(4, HW_VEC_HINT); }
+
+/*
+ * A masked VINT stays pending (status bit F stays set) and is taken at the next frame's
+ * VBlank if unmasked then. The hardware would take it as soon as the mask is lowered;
+ * that is timing the contract does not model.
+ */
+static void vblank_interrupt(void)
+{
+    if (vdp_vint_enabled()) (void)take_interrupt(6, HW_VEC_VINT);
+    else vdp_vint_ack();
+}
 static void hint_masked(void) {}
 
 /* ------------------------------------------------------------------------ */
@@ -213,15 +224,17 @@ static void run_one_frame(void)
             return;
         }
 
-        /* Active display, then VBlank. */
-        vdp_frame(hint_dispatch);
-        /*
-         * A masked VINT stays pending (status bit F stays set) and is taken at the
-         * next frame's VBlank if unmasked then. The hardware would take it as soon
-         * as the mask is lowered; that is timing the contract does not model.
-         */
-        if (vdp_vint_enabled()) (void)take_interrupt(6, HW_VEC_VINT);
-        else vdp_vint_ack();
+        if (NMD.cfg.early_display) {
+            /* This frame's VBlank first, then the active display: the picture shows what
+             * the VBlank just sent to the VDP (the console shows it in the next scanout).
+             * The game's code and VINTs alternate exactly as in the contract's order. */
+            vblank_interrupt();
+            vdp_frame(hint_dispatch);
+        } else {
+            /* Active display, then VBlank. */
+            vdp_frame(hint_dispatch);
+            vblank_interrupt();
+        }
     }
     for (size_t i = 0; i < NMD.chip_count; i++)
         if (NMD.chips[i].frame) NMD.chips[i].frame(NMD.chips[i].user);

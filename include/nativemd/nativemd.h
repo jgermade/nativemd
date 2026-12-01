@@ -45,6 +45,15 @@ typedef struct nmd_config {
     nmd_host       host;
     nmd_rom_writes rom_writes;
     bool           no_render;  /* headless runs: skip drawing (the framebuffer is not updated) */
+    /*
+     * Early display (for play; off for verification): each frame runs the game's code,
+     * then VBlank (VINT), then the active display, instead of the contract's game code,
+     * active display, VBlank. The picture then shows what the VBlank just sent to the VDP,
+     * as the console's next scanout does, one frame sooner: a press is on screen a frame
+     * earlier. The game sees the same events in the same order, the active display (and
+     * its HINTs) placed after VINT rather than before; traces differ from the contract's.
+     */
+    bool           early_display;
 } nmd_config;
 
 /*

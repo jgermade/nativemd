@@ -239,6 +239,16 @@ is presented and the next frame is computed and drawn at once, so a press is on 
 frames (33 ms) after it is sampled, plus on average half a frame before the sampling, plus
 VSync's and the display's own delay.
 
+Early display (`nmd_config.early_display`; the default of `nmd_play_main`, `--late-display`
+turns it off; `--early-display` on nmd-hybrid): each frame runs the game's code, then VBlank,
+then the active display, so the picture shows what the VBlank just sent to the VDP (the
+console shows it in the next scanout): 2 frames instead of 3 for Sonic 1 (17 ms less). The
+game's code and VINTs alternate exactly as in the contract's order: Sonic 1's RAM after
+10 000 frames of title and demos, and 3 000 in LZ (water: HINTs), is identical in both
+orders; each picture is the contract's next one, except where the game's code writes the VDP
+directly (LZ's animated art, 3.5 % of LZ's frames), which shows in the same frame as before.
+Verification keeps the contract's order (traces differ: the HINTs come after VINT).
+
 ## Sound checks
 
 `--wav FILE` on `nmd-hybrid` (and a game's runner) and on `nmd-oracle` writes the sound as a

@@ -9,6 +9,8 @@
  *             eu (overseas, 50 Hz; also --pal). Sets the version register and the pacing.
  *   --idle    the game's VBlank wait loop (default: the runner's)
  *   --frames  stop after N frames (0, the default: until the window is closed)
+ *   --late-display  the contract's frame order (game code, active display, VBlank) instead of
+ *             early display (game code, VBlank, active display: a frame less input lag; nativemd.h)
  */
 #ifndef NMD_HARNESS_PLAY_H
 #define NMD_HARNESS_PLAY_H

@@ -122,6 +122,10 @@ repository ships ROMs or game assets.
   `SR` is lowered. A decompilation must reproduce the original's observable result by hand
   where that matters.
   *(Open: a `wait_line(n)` primitive for main-code raster effects.)*
+- **Early display** (an option for play, decided 2026-12-01): a frame can instead run the
+  game's code, then VBlank, then the active display. The game's code and VINTs alternate
+  as above; only the active display (and its HINTs) moves after VINT, so the picture shows
+  what VBlank just sent to the VDP, one frame sooner. Verification uses the order above.
 - **Busy waits with interrupts masked** are the exception (decided 2026-11-30): a routine
   that spins with VINT masked (a delay loop inside an interrupt handler) freezes the whole
   game on hardware while the Z80 and the sound go on, and what is heard depends on it.
