@@ -92,4 +92,23 @@ objects over the wider view.
 6. The HUD option (done 2026-12-01): `--mod wide-hud=view` keeps the HUD where the console
    had it (default `edge`: the left edge of what is shown). Play and hybrid runs accept
    `--mod NAME[=VALUE]` and leave it to the game.
-7. Next: `fixbugs`.
+7. Next: `fixbugs` (below).
+
+## fixbugs: the disassembly's own fixes, checked against its own build
+
+`--mod fixbugs` turns on, in the C, every branch the disassembly (s1disasm) keeps behind
+`FixBugs = 1`: ~320 places in the game, its objects, the sound driver and a few data
+tables (the C reads the original ROM: a data fix is a hook on what the C reads). Each hook
+is the FixBugs code next to the original, `MOD(fixbugs)`; `FIX(fixed, original)` for a
+value.
+
+Unlike widescreen, this mod has an original to compare with: the disassembly built with
+FixBugs = 1 (the client's build_rom.sh builds it as `s1fix.bin`). The client's
+`scripts/fixbugs.sh` runs that ROM as original code (`--no-c`) and the C with
+`--mod fixbugs` on the original ROM (`--native`) with the same input, and compares the
+pictures frame by frame, and the sound (byte for byte: the engine makes the same samples
+from the same writes). Runs from the title (its demos) and the level select (every act,
+the special stage): states captured on the original ROM hold its addresses, so none start
+from a state. The disassembly's fixes are reproduced as they are, oddities included (e.g.
+Pow_Delete's `bmi .return`, ChkPartiallyVisible comparing d1 with 224).
+Unused objects (the unused switch $1D, the sideways stomper $45) have none of the hooks.
