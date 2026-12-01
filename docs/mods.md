@@ -65,7 +65,16 @@ objects over the wider view.
 
 1. Engine (done 2026-12-01): `nmd_config.width`, centred; renderer, framebuffer stride,
    host window, `--width` on play and hybrid runs; `test_render`'s wide case.
-2. Client: the mod switch (`--width` > 320 turns `widescreen` on), tile streaming in levels
-   (GHZ first), object load / delete windows, BuildSprites culling, the HUD.
-3. Every zone, then the special stage and the screens drawn for 320.
-4. `scripts/mods.sh`; screenshots; record.
+2. Client (first version done 2026-12-01): `--width` > 320 turns `widescreen` on
+   (`mods.c`); tile streaming over the wide view (draw.c: strips and rows widened, the
+   level-start rows begin the side to the left; whole 512-pixel rows untouched, they
+   already cover the plane); BuildSprites' culling widened; the HUD to the wide left edge;
+   screen-coordinate objects (title cards, menus) kept to the 320 view as the VDP kept
+   them. Object load / delete windows needed nothing (they reach 128 / 192 pixels past
+   the view already).
+3. Every zone, the special stage and the screens drawn for 320: `scripts/mods.sh` (the
+   client's) runs the title and demos, GHZ, every act through the level select and the
+   special stage at 400 px: all finish, all deterministic; screenshots reviewed. Menus and
+   the special stage keep their 320 picture in the middle (the sides show the planes).
+4. Next: the level's right / left ends (the sides show past the level's limits), the
+   special stage's sides, an HUD option (left edge or the view's), then `fixbugs`.
