@@ -190,4 +190,8 @@ those settings between frames.
   the VDP's state (`nmd_render_again`; an HINT's mid-screen changes are not redone), Up /
   Down step through the options, Enter returns to the whole menu, Esc to the game; Esc
   reopens the menu as it was left.
+- Widescreen's level ends (the user): by default the sides past a level's start / end now
+  show the level again (the client reads layout X past the ends a chunk, 256 px, back
+  inside: the first / last chunk repeated) instead of nmd_wide_blank's black, which stays
+  as the option "Level ends: black".
 
