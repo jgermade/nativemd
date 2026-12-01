@@ -21,6 +21,8 @@ typedef struct pack_entry {
     int      palette;           /* 0-3, or -1: any line */
     uint8_t  alpha[16];         /* by the pixel's colour index (0-255); an image: [0] for all */
     bool     has_image;
+    bool     has_pattern;
+    uint8_t  repl[32];          /* has_pattern: the pattern drawn instead (4 bits a pixel) */
     uint8_t  hblend;            /* layers (NMD_PACK_*) where the picture is blended across columns */
     uint32_t image[64];         /* 0xAARRGGBB, row-major, unflipped */
 } pack_entry;
@@ -124,6 +126,22 @@ const pack_entry *pack_lookup(unsigned tile, unsigned palette)
 uint8_t pack_entry_alpha(const pack_entry *e, unsigned index) { return e->alpha[index & 15]; }
 
 bool pack_entry_has_image(const pack_entry *e) { return e->has_image; }
+
+/* The colour index at (row, col) of the stored tile: the replacement pattern's, else p. */
+unsigned pack_entry_index(const pack_entry *e, unsigned p, unsigned row, unsigned col)
+{
+    if (!e->has_pattern) return p;
+    uint8_t b = e->repl[(row & 7) * 4 + ((col & 7) >> 1)];
+    return (col & 1) ? (b & 0x0Fu) : (b >> 4u);
+}
+
+void nmd_pack_pattern(const uint8_t pattern[32], int palette, const uint8_t replacement[32])
+{
+    pack_entry *e = add(pattern, palette);
+    e->has_pattern = true;
+    memcpy(e->repl, replacement, 32);
+    invalidate();
+}
 unsigned pack_entry_hblend(const pack_entry *e) { return e->hblend; }
 
 /* The image's pixel at (row, col) of the unflipped tile (an entry with an image). */

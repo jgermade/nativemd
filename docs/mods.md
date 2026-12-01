@@ -149,7 +149,8 @@ a ROM address.
   sprite's pixel; with a pack, the first sprite pixel behind a translucent one is kept too,
   so a see-through sprite shows the sprite behind it. Not machine state.
 - Harness: `--pack DIR` (hybrid and play) reads `DIR/pack.txt` (`harness/pack_load.c`):
-  `alpha PATTERN LINE ALPHA`, `alphas PATTERN LINE A0 .. A15`, `hblend PATTERN LINE` and
+  `alpha PATTERN LINE ALPHA`, `alphas PATTERN LINE A0 .. A15`, `pattern PATTERN LINE REPL`,
+  `hblend PATTERN LINE` and
   `image PATTERN LINE FILE X Y [ALPHA]` (PNG via stb_image).
 - `test_render`: alpha over the backdrop / plane B / a sprite, a palette line's entry, an
   image (its alpha 0 hides the tile's pixel; flips), a sprite behind a translucent one,

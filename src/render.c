@@ -56,6 +56,7 @@ static px pack_pixel(const pack_entry *e, uint8_t pal, uint8_t p, uint8_t pri, u
         r.argb = img | 0xFF000000u;
         if (alpha) r.col = p ? (uint8_t)(pal + p) : (uint8_t)(pal + 1);   /* drawn, even on index 0 */
     } else {
+        p = (uint8_t)pack_entry_index(e, p, row, col);  /* a replacement pattern's, if any */
         alpha = pack_entry_alpha(e, p);
         if (p && alpha) r.col = (uint8_t)(pal + p);
     }

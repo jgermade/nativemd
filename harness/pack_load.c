@@ -98,6 +98,16 @@ bool nmd_pack_load(const char *dir)
                 nmd_pack_alpha(pattern, pl, (uint8_t)alpha);
                 entries++;
             }
+        } else if (!strcmp(kind, "pattern")) {
+            char hex2[80];
+            uint8_t repl[32];
+            if (sscanf(line, "%*s %*s %*s %79s", hex2) != 1 || !hex_pattern(hex2, repl)) {
+                fprintf(stderr, "%s:%d: pattern PATTERN LINE REPLACEMENT(64 hex)\n", path, n);
+                ok = false;
+            } else {
+                nmd_pack_pattern(pattern, pl, repl);
+                entries++;
+            }
         } else if (!strcmp(kind, "hblend")) {
             char lay[16] = "ABSW";                      /* plane A, plane B, sprites, window */
             sscanf(line, "%*s %*s %*s %15s", lay);
@@ -144,7 +154,7 @@ bool nmd_pack_load(const char *dir)
                 entries++;
             }
         } else {
-            fprintf(stderr, "%s:%d: unknown entry '%s' (alpha, alphas, hblend, image)\n", path, n, kind);
+            fprintf(stderr, "%s:%d: unknown entry '%s' (alpha, alphas, pattern, hblend, image)\n", path, n, kind);
             ok = false;
         }
     }

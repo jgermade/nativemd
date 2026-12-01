@@ -177,6 +177,19 @@ static void test_pack(void)
     uint8_t stripes[32];
     memset(stripes, 0x40, 32);
     memcpy(vram + 32 * 5, stripes, 32);
+    /* A replacement pattern: tile 5's empty columns filled with colour 4, alpha 64 by index. */
+    uint8_t full[32];
+    memset(full, 0x44, 32);
+    nmd_pack_clear();
+    put16(0xC000 + 64 * 2 * 2, 0x0005);
+    put16(0xE000 + 64 * 2 * 2, 0x2003);
+    put16(0xE000 + 64 * 2 * 2 + 2, 0x2003);
+    nmd_pack_pattern(stripes, -1, full);
+    nmd_pack_alphas(stripes, -1, by_index);              /* colour 4 at 64 */
+    nmd_run_frames(1);
+    CHECK(pixel(2, 16) == mix(GREEN, WHITE, 64) && pixel(3, 16) == mix(GREEN, WHITE, 64),
+          "pattern: the filled pixel drawn like the others: %08X %08X", pixel(2, 16), pixel(3, 16));
+
     nmd_pack_clear();
     put16(0xC000 + 64 * 2 * 2, 0x0005);                 /* plane A (0,2): tile 5, line 16 */
     put16(0xE000 + 64 * 2 * 2, 0x2003);                 /* plane B below: white */

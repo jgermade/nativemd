@@ -143,6 +143,7 @@ typedef struct pack_entry pack_entry;   /* pack.c: art packs (nmd_pack_*) */
 const pack_entry *pack_lookup(unsigned tile, unsigned palette);
 uint8_t  pack_entry_alpha(const pack_entry *e, unsigned index);   /* by colour index (an image: 0) */
 bool     pack_entry_has_image(const pack_entry *e);
+unsigned pack_entry_index(const pack_entry *e, unsigned p, unsigned row, unsigned col);
 unsigned pack_entry_hblend(const pack_entry *e);   /* NMD_PACK_* layers */
 uint32_t pack_entry_pixel(const pack_entry *e, unsigned row, unsigned col);
 

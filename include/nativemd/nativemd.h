@@ -165,6 +165,9 @@ void     nmd_render_again(void);
  * are untouched; with no entry the picture is the VDP's.
  */
 void nmd_pack_alpha(const uint8_t pattern[32], int palette, uint8_t alpha);
+/* The tile drawn with another pattern (same format, colours from its palette line as the
+ * VDP's): e.g. dithering's empty pixels filled, the alphas (by index) then apply to it. */
+void nmd_pack_pattern(const uint8_t pattern[32], int palette, const uint8_t replacement[32]);
 /* nmd_pack_alpha with one alpha per colour index 0-15 (e.g. highlights opaque, the rest see-through). */
 void nmd_pack_alphas(const uint8_t pattern[32], int palette, const uint8_t alpha[16]);
 void nmd_pack_image(const uint8_t pattern[32], int palette, const uint32_t argb[64]);
