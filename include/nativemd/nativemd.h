@@ -151,6 +151,11 @@ bool     nmd_get_early_display(void);
  * showing an option's effect while the game holds). Every line with the same registers,
  * CRAM and scroll: a frame's mid-screen changes (an HINT's palette) are not redone. */
 void     nmd_render_again(void);
+/* The picture width that would fill the host's window or screen (224 lines scaled to its
+ * height: 320, or 336-416 in steps of 16), set by the host as the window changes; a game's
+ * "auto" widescreen follows it. 0: no host has said (keep the game's own choice). */
+void     nmd_set_fit_width(unsigned width);
+unsigned nmd_get_fit_width(void);
 
 /*
  * Art packs (a mod; docs/mods.md, "Art overrides", kind A): the renderer draws some 8x8

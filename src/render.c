@@ -258,6 +258,10 @@ static void compose_blended(uint32_t *row, unsigned width, const px *a, const px
 
 void nmd_set_width(unsigned width) { NMD.cfg.width = width > 320 && width <= NMD_WIDTH_MAX ? width & ~15u : 0; }
 unsigned nmd_get_width(void) { return NMD.cfg.width; }
+static unsigned fit_width;                              /* nmd_set_fit_width (not state) */
+void nmd_set_fit_width(unsigned width) { fit_width = width; }
+unsigned nmd_get_fit_width(void) { return fit_width; }
+
 void nmd_render_again(void)
 {
     for (unsigned line = 0; line < vdp_active_lines(); line++) vdp_render_line(line);

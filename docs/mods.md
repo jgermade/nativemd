@@ -194,4 +194,8 @@ those settings between frames.
   show the level again (the client reads layout X past the ends a chunk, 256 px, back
   inside: the first / last chunk repeated) instead of nmd_wide_blank's black, which stays
   as the option "Level ends: black".
+- Widescreen "auto" (the user): the host sets `nmd_set_fit_width` every frame, the width that
+  fills its window (224 lines scaled to the window's height, a multiple of 16, 320 below
+  336, up to 416), and does not resize the window for a width that follows it; Sonic 1's
+  "auto" applies it at each VBlank when it changes (planes redrawn in levels).
 

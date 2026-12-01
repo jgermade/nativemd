@@ -573,14 +573,27 @@ static void handle_events(nmd_sdl *s)
     }
 }
 
+/* The width that fills the window (nmd_set_fit_width): its proportion x 224 lines, a
+ * multiple of 16, 320 below 336, at most NMD_WIDTH_MAX & ~15. */
+static unsigned fit_width(const nmd_sdl *s)
+{
+    int ow, oh;
+    if (SDL_GetRendererOutputSize(s->renderer, &ow, &oh) != 0 || oh <= 0) return 0;
+    unsigned w = (unsigned)((224.0 * ow / oh + 8) / 16) * 16, max = NMD_WIDTH_MAX & ~15u;
+    return w < 336 ? 320 : w > max ? max : w;
+}
+
 static void draw(nmd_sdl *s, const uint32_t *argb, int width, int height)
 {
+    unsigned fit = fit_width(s);
+    nmd_set_fit_width(fit);
     if (width != s->tex_w || height != s->tex_h) {
         if (s->texture) SDL_DestroyTexture(s->texture);
         s->texture = SDL_CreateTexture(s->renderer, SDL_PIXELFORMAT_ARGB8888,
                                        SDL_TEXTUREACCESS_STREAMING, width, height);
         int k = s->tex_w ? window_scale(s) : 0;          /* a new width (widescreen): the same scale */
-        bool wider = s->tex_w && (width > 320 ? width : 320) != (s->tex_w > 320 ? s->tex_w : 320);
+        bool wider = s->tex_w && (width > 320 ? width : 320) != (s->tex_w > 320 ? s->tex_w : 320) &&
+                     (unsigned)(width > 320 ? width : 320) != fit;   /* not when it follows the window */
         s->tex_w = width;
         s->tex_h = height;
         if (wider && k) set_window_scale(s, k);
