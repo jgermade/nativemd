@@ -212,13 +212,24 @@ A / B / C, Z / X / C = X / Y / Z (games see them once `io.c` has the 6-button pr
 Enter = Start, Alt+Enter (Cmd+Enter on macOS) = fullscreen, P = pause, Tab (held) = fast
 forward, Caps Lock = HUD, V = VSync, M = mute, Esc = quit.
 
-Sound goes to an SDL audio queue (48 kHz) kept about 30 ms deep (the device's buffer: 256
-samples): each frame's samples are stretched or squeezed by at most 0.5 % toward that depth,
+Sound goes to an SDL audio queue (48 kHz; the device's buffer: 256 samples). The engine
+makes a frame's sound at once, so the queue holds that and a margin: it aims at 20 ms to
+start with (`NMD_AUDIO_MS` sets another start) and 5 ms more at each gap, up to 60, so each
+machine settles at the lowest depth it keeps; each frame's samples are stretched or squeezed by at most 0.5 % toward that depth,
 so the video pacing and the sound card's clock never drift apart audibly; a queue that ran
 dry restarts with that much silence, one far too deep skips a frame's samples. Nothing is
 queued while paused or fast-forwarding. The HUD (Caps Lock) shows the queue's depth (now
 and its lowest over the last half second) and the gaps so far (dry / dropped); the window
 title counts gaps, and they are printed at exit.
+
+Input latency: `--frame-hashes FILE` (nmd-hybrid) writes a hash of each frame's picture;
+two runs from one state, one with a press at frame F, give the first frame the press shows
+in (the Sonic 1 client's `scripts/input_latency.sh`). Sonic 1: 3 frames, at every phase
+(the pad is read in VBlank, Sonic moves in the next frame, his sprite reaches the VDP in the
+VBlank after: as on the console). In the desktop host the pad is sampled right after a frame
+is presented and the next frame is computed and drawn at once, so a press is on screen 2
+frames (33 ms) after it is sampled, plus on average half a frame before the sampling, plus
+VSync's and the display's own delay.
 
 ## Sound checks
 

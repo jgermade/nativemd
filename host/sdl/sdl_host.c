@@ -12,15 +12,19 @@
  * resolution (Inter, antialiased: hud_text.c) shows them with the region and
  * rate, VSync, the display's refresh, pause / fast forward. The capacity is printed at exit.
  *
- * Sound: the engine's samples (48 kHz stereo) go to an SDL audio queue kept about 30 ms
- * deep (the device's own buffer: 256 samples, ~5 ms). The video pacing and the sound
- * card's clock differ slightly, so each frame's samples are stretched or squeezed by up
- * to 0.5 % (linear) toward that depth, which no one hears; a queue that ran dry is
+ * Sound: the engine's samples (48 kHz stereo) go to an SDL audio queue (the device's own
+ * buffer: 256 samples, ~5 ms). The engine makes a frame's sound at once (16.7 ms), so the
+ * queue must hold that and a margin: it aims at 20 ms to start with (NMD_AUDIO_MS in the
+ * environment sets another start) and at 5 ms more each time it runs dry (up to 60): each
+ * machine settles at the lowest depth it keeps without gaps. The video pacing and the
+ * sound card's clock differ slightly, so each frame's samples are stretched or squeezed by
+ * up to 0.5 % (linear) toward that depth, which no one hears; a queue that ran dry is
  * refilled with that much silence, and one far too deep (after a hitch) skips a frame's
  * samples. Nothing is queued while paused or fast-forwarding; M mutes. The HUD shows the
- * queue's depth (now and its lowest over the last half second: the margin before a gap)
- * and the gaps so far (dry: the queue ran out, a cut in the sound; dropped: a frame's
- * samples skipped); the window title counts them, and they are printed at exit.
+ * queue's depth now, its lowest over the last half second (the margin before a gap) and the
+ * depth aimed at, and the gaps so far (dry: the queue ran out, a cut in the sound;
+ * dropped: a frame's samples skipped); the window title counts them, and they are printed
+ * at exit.
  */
 #include <math.h>
 #include <stdio.h>
@@ -61,11 +65,14 @@ struct nmd_sdl {
     bool                audio_live;  /* queueing since the last start (dry = a real gap) */
     unsigned            audio_dry, audio_dropped;
     double              audio_ms, audio_min_ms, audio_min_shown;   /* queue depth */
+    double              audio_target_s;  /* depth aimed at: starts low, +5 ms at each gap */
     unsigned            audio_device_samples;
 };
 
 #define AUDIO_RATE     48000
-#define AUDIO_DEPTH_S  0.03          /* queue depth aimed at */
+#define AUDIO_DEPTH_S  0.02          /* queue depth aimed at, to start with (NMD_AUDIO_MS) */
+#define AUDIO_DEPTH_STEP_S 0.005     /* added at each gap (the queue ran dry) */
+#define AUDIO_DEPTH_MAX_S  0.06
 #define AUDIO_DEVICE_SAMPLES 256     /* the device's buffer (~5 ms at 48 kHz) */
 #define AUDIO_MAX_ADJ  0.005         /* most a frame's samples are stretched or squeezed */
 
@@ -82,8 +89,9 @@ static void draw_hud(nmd_sdl *s)
     ROW("VSync", "%s", !s->vsync ? "off" : s->vsync_paces ? "on" : "on (clock paces)");
     ROW("Display", "%d Hz", s->display_hz);
     if (s->audio && !s->muted) {
-        if (s->audio_min_shown < 1e8) ROW("Audio", "%.0f ms (min %.0f)", s->audio_ms, s->audio_min_shown);
-        else ROW("Audio", "%.0f ms", s->audio_ms);
+        if (s->audio_min_shown < 1e8)
+            ROW("Audio", "%.0f ms (min %.0f) / %.0f", s->audio_ms, s->audio_min_shown, s->audio_target_s * 1000);
+        else ROW("Audio", "%.0f ms / %.0f", s->audio_ms, s->audio_target_s * 1000);
         ROW("Gaps", "%u dry, %u dropped", s->audio_dry, s->audio_dropped);
     } else ROW("Audio", "%s", s->audio ? "muted" : "none");
     ROW("", "%s", s->paused ? "Paused" : s->fast_forward ? "Fast forward" : "");   /* always a row */
@@ -93,7 +101,7 @@ static void draw_hud(nmd_sdl *s)
     static const char *const label_widest[] = { "Display", "Region", "VSync" };
     static const char *const value_widest[] = { "000.0 / 00.00", "0000 fps (00.0x)", "Europe, 00 Hz",
                                                 "on (clock paces)", "000 Hz", "Fast forward",
-                                                "000 ms (min 000)", "000 dry, 000 dropped" };
+                                                "000 ms (min 000) / 00", "000 dry, 000 dropped" };
 
     SDL_Renderer *r = s->renderer;
     SDL_RenderSetLogicalSize(r, 0, 0);                  /* window pixels from here */
@@ -286,7 +294,7 @@ static void push_audio(void *user, const int16_t *in, size_t frames)
         s->audio_live = false;                          /* the next start is not a gap */
         return;
     }
-    double depth = s->audio_rate * AUDIO_DEPTH_S;
+    double depth = s->audio_rate * s->audio_target_s;
     double queued = SDL_GetQueuedAudioSize(s->audio) / 4.0;
     s->audio_ms = queued * 1000.0 / s->audio_rate;
     if (s->audio_ms < s->audio_min_ms) s->audio_min_ms = s->audio_ms;
@@ -295,7 +303,13 @@ static void push_audio(void *user, const int16_t *in, size_t frames)
         return;
     }
     if (queued == 0) {                                  /* ran dry (or starting): that much silence */
-        if (s->audio_live) s->audio_dry++;
+        if (s->audio_live) {
+            s->audio_dry++;
+            if (s->audio_target_s + AUDIO_DEPTH_STEP_S <= AUDIO_DEPTH_MAX_S + 1e-9) {
+                s->audio_target_s += AUDIO_DEPTH_STEP_S;            /* this machine needs more */
+                depth = s->audio_rate * s->audio_target_s;
+            }
+        }
         s->audio_live = true;
         size_t n = (size_t)depth;
         int16_t *z = calloc(n * 2, sizeof *z);
@@ -340,6 +354,9 @@ static void open_audio(nmd_sdl *s)
     s->audio_rate = (unsigned)have.freq;
     s->audio_device_samples = have.samples;
     s->audio_min_ms = s->audio_min_shown = 1e9;
+    s->audio_target_s = AUDIO_DEPTH_S;
+    const char *ms = getenv("NMD_AUDIO_MS");                /* a starting depth of one's own */
+    if (ms && atoi(ms) >= 5 && atoi(ms) <= 200) s->audio_target_s = atoi(ms) / 1000.0;
     SDL_PauseAudioDevice(s->audio, 0);
 }
 
@@ -450,8 +467,8 @@ void nmd_sdl_close(nmd_sdl *s)
                 (double)s->frames_total * (double)SDL_GetPerformanceFrequency() / (double)s->work_total * s->frame_s);
     if (s->audio)
         fprintf(stderr, "nativemd: audio: %u gap(s) (queue ran dry), %u drop(s) (too deep); "
-                        "queue aimed at %.0f ms, device buffer %u samples at %u Hz\n",
-                s->audio_dry, s->audio_dropped, AUDIO_DEPTH_S * 1000, s->audio_device_samples, s->audio_rate);
+                        "queue aimed at %.0f ms at the end, device buffer %u samples at %u Hz\n",
+                s->audio_dry, s->audio_dropped, s->audio_target_s * 1000, s->audio_device_samples, s->audio_rate);
     if (s->pad) SDL_GameControllerClose(s->pad);
     if (s->audio) SDL_CloseAudioDevice(s->audio);
     free(s->abuf);
