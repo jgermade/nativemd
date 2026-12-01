@@ -35,7 +35,8 @@
  * the statistics panel, and the game's options in section "Graphics", e.g. widescreen) and
  * the game's other options under their sections (nmd_game.options: its mods), changed at once
  * (an option's note says when one waits, e.g. for the next level); Quit. Up / Down choose,
- * Left / Right (or Enter / A) change, Esc / B / Back close. Buttons held when it closes
+ * Left / Right (or Enter / A) change, Esc / B / Back close; it opens again at the item last
+ * chosen. Buttons held when it closes
  * reach the game only once released (Enter would otherwise press Start).
  */
 #include <math.h>
@@ -470,7 +471,7 @@ static void handle_events(nmd_sdl *s)
                 break;
             }
             if (e.key.repeat) break;
-            if (e.key.keysym.sym == SDLK_ESCAPE) { s->menu_open = true; s->menu_sel = 0; }
+            if (e.key.keysym.sym == SDLK_ESCAPE) s->menu_open = true;   /* at the last item chosen */
             else if ((e.key.keysym.sym == SDLK_RETURN || e.key.keysym.sym == SDLK_KP_ENTER) &&
                      (e.key.keysym.mod & (KMOD_ALT | KMOD_GUI)))
                 toggle_fullscreen(s);                   /* Alt+Enter (Cmd+Enter on macOS) */
@@ -484,10 +485,8 @@ static void handle_events(nmd_sdl *s)
             break;
         case SDL_CONTROLLERBUTTONDOWN:
             if (!s->menu_open) {
-                if (e.cbutton.button == SDL_CONTROLLER_BUTTON_BACK || e.cbutton.button == SDL_CONTROLLER_BUTTON_GUIDE) {
-                    s->menu_open = true;
-                    s->menu_sel = 0;
-                }
+                if (e.cbutton.button == SDL_CONTROLLER_BUTTON_BACK || e.cbutton.button == SDL_CONTROLLER_BUTTON_GUIDE)
+                    s->menu_open = true;                /* at the last item chosen */
                 break;
             }
             switch (e.cbutton.button) {
@@ -778,6 +777,9 @@ nmd_sdl *nmd_sdl_open(const char *title, const char *region, int scale, bool ful
         free(s);
         return NULL;
     }
+    /* No text input: SDL starts it by default, and on macOS holding a letter key (A / S / D
+     * are pad buttons) then opens the accent picker, which takes the keyboard's focus. */
+    SDL_StopTextInput();
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "nearest");
     SDL_RenderSetIntegerScale(s->renderer, SDL_FALSE);
     snprintf(s->title, sizeof s->title, "%s", title);
