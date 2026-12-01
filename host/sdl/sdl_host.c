@@ -894,6 +894,16 @@ void nmd_sdl_set_options(nmd_sdl *s, const nmd_option *options, size_t count)
     s->option_count = (int)(count > 48 ? 48 : count);
 }
 
+/* The width that fills the desktop display (as fit_width for the window): for a game whose
+ * widescreen starts in "auto", the window opens at the screen's proportion. */
+int nmd_sdl_display_fit_width(const nmd_sdl *s)
+{
+    SDL_DisplayMode m;
+    if (SDL_GetDesktopDisplayMode(SDL_GetWindowDisplayIndex(s->window), &m) != 0 || m.h <= 0) return 320;
+    unsigned w = (unsigned)((224.0 * m.w / m.h + 8) / 16) * 16, max = NMD_WIDTH_MAX & ~15u;
+    return (int)(w < 336 ? 320 : w > max ? max : w);
+}
+
 void nmd_sdl_set_width(nmd_sdl *s, int width)
 {
     if (width <= 320 || s->fullscreen) return;

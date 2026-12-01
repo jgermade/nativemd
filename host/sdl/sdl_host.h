@@ -27,6 +27,8 @@ nmd_sdl *nmd_sdl_open(const char *title, const char *region, int scale, bool ful
                       nmd_video video);
 /* A wide picture (nmd_config.width > 320): the window's width for it at the same scale. */
 void     nmd_sdl_set_width(nmd_sdl *s, int width);
+/* The picture width that fills the desktop display (320, or 336-416). */
+int      nmd_sdl_display_fit_width(const nmd_sdl *s);
 nmd_host nmd_sdl_host(nmd_sdl *s);        /* present_frame, poll_pad, time_us, push_audio */
 /* The game's options (nmd_game.options), listed in the menu (Esc). */
 void     nmd_sdl_set_options(nmd_sdl *s, const nmd_option *options, size_t count);

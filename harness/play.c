@@ -74,6 +74,14 @@ int nmd_play_main(int argc, char **argv, const nmd_game *game, const char *defau
     nmd_sdl *sdl = nmd_sdl_open(title, region, scale, fullscreen, vsync, video);
     if (!sdl) return 2;
     if (width && (width <= 320 || width > NMD_WIDTH_MAX)) { fprintf(stderr, "--width: 321-%d\n", NMD_WIDTH_MAX); return 2; }
+    /* A game whose "width" option starts at "auto" (its widescreen follows the window): with
+     * no --width, the window opens at the display's proportion, which auto then fills. */
+    for (size_t i = 0; !width && i < game->option_count; i++) {
+        const nmd_option *o = &game->options[i];
+        if (!strcmp(o->name, "width") && o->values && o->get && o->get() >= 0 && o->get() < o->count &&
+            !strcmp(o->values[o->get()], "auto"))
+            nmd_sdl_set_width(sdl, nmd_sdl_display_fit_width(sdl));
+    }
     nmd_sdl_set_width(sdl, width);
     nmd_config cfg = { .video = video, .overseas = overseas, .host = nmd_sdl_host(sdl), .early_display = early,
                        .width = (unsigned)width };
