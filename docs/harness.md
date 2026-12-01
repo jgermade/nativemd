@@ -198,7 +198,7 @@ gets through shows that every routine it reached has C.
 (`host/sdl`, SDL2): a window with the renderer's picture, keyboard and game controllers as
 pad 1, frames paced at 59.92 Hz or 49.70 Hz by `--region jp|us|eu` (Japan and America at
 60 Hz, Europe at 50 Hz; `us` by default; the region also sets the version register).
-VSync is on by default (`--no-vsync`, key V): with the display within 1.5 % of the game's
+VSync is on by default (`--no-vsync`, key V with the HUD on): with the display within 1.5 % of the game's
 rate it paces the game, otherwise the clock does and VSync only avoids tearing. The frame
 rate reached is in the window title, with the most the machine could run (emulation and
 drawing time per frame, waits excluded; also printed at exit). With Caps Lock on, a HUD
@@ -210,7 +210,8 @@ finds SDL2.
 routine table and idle loop (the Sonic 1 client's `s1-play`). Keys: arrows, A / S / D =
 A / B / C, Z / X / C = X / Y / Z (games see them once `io.c` has the 6-button protocol),
 Enter = Start, Alt+Enter (Cmd+Enter on macOS) = fullscreen, P = pause, Tab (held) = fast
-forward, Caps Lock = HUD, V = VSync, F = frame delay, M = mute, Esc = quit.
+forward, Caps Lock = HUD, V = VSync and F = frame delay (both only with the HUD on, which
+shows them with their state at the bottom of the window), M = mute, Esc = quit.
 
 Frame delay (on by default; F, or `NMD_FRAME_DELAY=0` at start): with VSync pacing the game,
 the host waits after each refresh for most of the period, then reads the pad and computes

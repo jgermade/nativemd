@@ -13,7 +13,8 @@
  * rate, VSync, the display's refresh, pause / fast forward. The capacity is printed at exit.
  *
  * Frame delay (VSync pacing only; F toggles, NMD_FRAME_DELAY=0 starts with it off): see
- * frame_delay(). The HUD's Delay row shows the wait and the refreshes missed.
+ * frame_delay(). The HUD's Delay row shows the wait and the refreshes missed. V and F act
+ * only with the HUD on (Caps Lock), which then shows them, with their state, at the bottom.
  *
  * Sound: the engine's samples (48 kHz stereo) go to an SDL audio queue (the device's own
  * buffer: 256 samples, ~5 ms). The engine makes a frame's sound at once (16.7 ms), so the
@@ -87,6 +88,9 @@ struct nmd_sdl {
 #define AUDIO_DEVICE_SAMPLES 256     /* the device's buffer (~5 ms at 48 kHz) */
 #define AUDIO_MAX_ADJ  0.005         /* most a frame's samples are stretched or squeezed */
 
+/* The HUD is on while Caps Lock is; V and F (VSync, frame delay) act only then. */
+static bool hud_on(void) { return (SDL_GetModState() & KMOD_CAPS) != 0; }
+
 /* ---- The HUD (Caps Lock on): Inter text drawn at the window's resolution over the picture -- */
 static void draw_hud(nmd_sdl *s)
 {
@@ -99,7 +103,7 @@ static void draw_hud(nmd_sdl *s)
     ROW("Region", "%s, %s Hz", s->region, rate < 55 ? "50" : "60");
     ROW("VSync", "%s", !s->vsync ? "off" : s->vsync_paces ? "on" : "on (clock paces)");
     ROW("Display", "%d Hz", s->display_hz);
-    if (!s->vsync_paces) ROW("Delay", "%s", s->fd_on ? "on (VSync pacing only)" : "off");
+    if (!s->vsync_paces) ROW("Delay", "%s", s->fd_on ? "on, idle (needs VSync pacing)" : "off");
     else if (s->fd_on) ROW("Delay", "%.1f ms, %u missed", s->fd_delay_ms, s->fd_misses);
     else ROW("Delay", "off, %u missed", s->fd_misses);
     if (s->audio && !s->muted) {
@@ -116,7 +120,7 @@ static void draw_hud(nmd_sdl *s)
     static const char *const value_widest[] = { "000.0 / 00.00", "0000 fps (00.0x)", "Europe, 00 Hz",
                                                 "on (clock paces)", "000 Hz", "Fast forward",
                                                 "000 ms (min 000) / 00", "000 dry, 000 dropped",
-                                                "00.0 ms, 000 missed" };
+                                                "00.0 ms, 000 missed", "on, idle (needs VSync pacing)" };
 
     SDL_Renderer *r = s->renderer;
     SDL_RenderSetLogicalSize(r, 0, 0);                  /* window pixels from here */
@@ -150,6 +154,25 @@ static void draw_hud(nmd_sdl *s)
             if (i == 0) SDL_SetRenderDrawColor(r, 255, 230, 90, 255);     /* the frame rate */
             else SDL_SetRenderDrawColor(r, 245, 245, 250, 255);
             hud_text_draw(r, s->font, panel.x + pad + lw + gap, y, rows[i][1]);
+        }
+        /* The legend, at the bottom: the keys that act only with the HUD on, and their state. */
+        char legend[2][64];
+        snprintf(legend[0], sizeof legend[0], "V  VSync: %s", s->vsync ? "on" : "off");
+        snprintf(legend[1], sizeof legend[1], "F  Frame delay: %s", !s->fd_on ? "off" :
+                 s->vsync_paces ? "on" : "on, idle (needs VSync pacing)");
+        float sep = (float)px * 1.6f, tw = 0;
+        for (int i = 0; i < 2; i++) tw += hud_text_width(s->font, legend[i]);
+        tw += sep;
+        SDL_FRect bar = { ((float)ow - tw) / 2 - pad, (float)oh - lh - 3 * pad, tw + 2 * pad, lh + pad };
+        SDL_SetRenderDrawColor(r, 10, 12, 20, 180);
+        SDL_RenderFillRectF(r, &bar);
+        float x = bar.x + pad;
+        for (int i = 0; i < 2; i++) {
+            SDL_SetRenderDrawColor(r, 255, 230, 90, 255);                  /* the key */
+            hud_text_draw(r, s->font, x, bar.y + pad * 0.5f, legend[i][0] == 'V' ? "V" : "F");
+            SDL_SetRenderDrawColor(r, 245, 245, 250, 255);
+            hud_text_draw(r, s->font, x + hud_text_width(s->font, "V  "), bar.y + pad * 0.5f, legend[i] + 3);
+            x += hud_text_width(s->font, legend[i]) + sep;
         }
         SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE);
     }
@@ -221,12 +244,12 @@ static void handle_events(nmd_sdl *s)
                      (e.key.keysym.mod & (KMOD_ALT | KMOD_GUI)))
                 toggle_fullscreen(s);                   /* Alt+Enter (Cmd+Enter on macOS) */
             else if (e.key.keysym.sym == SDLK_p) s->paused = !s->paused;
-            else if (e.key.keysym.sym == SDLK_f) s->fd_on = !s->fd_on;   /* frame delay */
+            else if (e.key.keysym.sym == SDLK_f && hud_on()) s->fd_on = !s->fd_on;   /* frame delay */
             else if (e.key.keysym.sym == SDLK_m) {
                 s->muted = !s->muted;
                 if (s->audio && s->muted) SDL_ClearQueuedAudio(s->audio);
             }
-            else if (e.key.keysym.sym == SDLK_v) { s->vsync = !s->vsync; update_vsync(s); }
+            else if (e.key.keysym.sym == SDLK_v && hud_on()) { s->vsync = !s->vsync; update_vsync(s); }
             break;
         case SDL_CONTROLLERDEVICEADDED: open_first_pad(s); break;
         case SDL_CONTROLLERDEVICEREMOVED:
@@ -255,7 +278,7 @@ static void draw(nmd_sdl *s, const uint32_t *argb, int width, int height)
     SDL_RenderClear(s->renderer);
     SDL_Rect src = { 0, 0, width, height }, dst = { 0, 0, 320, height };
     SDL_RenderCopy(s->renderer, s->texture, &src, &dst);
-    if (SDL_GetModState() & KMOD_CAPS) draw_hud(s);     /* Caps Lock on: the HUD */
+    if (hud_on()) draw_hud(s);                          /* Caps Lock on: the HUD */
     s->fd_upload = SDL_GetPerformanceCounter() - t0;
     SDL_RenderPresent(s->renderer);
 }
