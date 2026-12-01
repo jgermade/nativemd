@@ -32,6 +32,7 @@ weakening the verification. Draft; the first one to build is widescreen.
 |---|---|---|
 | Wide picture | `nmd_config.width` > 320 (336-424, multiple of 16): the 320-pixel view in the middle, (width - 320) / 2 more on each side: planes scrolled as the view (H40 planes are 512 px wide: no repeat up to 496), sprites where their 9-bit X reaches (X 128 - side .. 447 + side: up to 52 px a side at 424, with X = 0 still the mask), the window plane in the view only; the host's window for the new aspect | 320 / 256 from the VDP's H40 / H32 |
 | Sprite limits | per-line sprite and dot limits raised (no flicker) | the VDP's 20 / 320 (H40) |
+| Ends blanked | `nmd_wide_blank(left, right)`: the wide picture's first / last pixels black (past a level's ends) | 0, 0 |
 | Art overrides | tiles / palettes replaced at DMA / VRAM-write time from files keyed by source address (ROM offset) | none |
 | Input read early | (game mod below; the engine needs nothing) | |
 
@@ -76,5 +77,12 @@ objects over the wider view.
    client's) runs the title and demos, GHZ, every act through the level select and the
    special stage at 400 px: all finish, all deterministic; screenshots reviewed. Menus and
    the special stage keep their 320 picture in the middle (the sides show the planes).
-4. Next: the level's right / left ends (the sides show past the level's limits), the
-   special stage's sides, an HUD option (left edge or the view's), then `fixbugs`.
+4. The level's ends (done 2026-12-01): the camera stops at the level's limits, so there
+   the sides show past the level, where neither plane holds anything meant to be seen (the
+   background's layout has nothing left of X 0 either). The engine's `nmd_wide_blank(left,
+   right)` blacks out that part of each side (clamped to the side, never the 320 view, not
+   machine state); the client sets it at every VBlank from the camera and the level's widest
+   limits (a boss arena that closes the limits keeps its sides), and moves the HUD to the
+   left edge of what is shown. Tile strips no longer read left of the layout's X 0.
+5. Next: the special stage's sides, an HUD option (left edge or the view's), then
+   `fixbugs`.

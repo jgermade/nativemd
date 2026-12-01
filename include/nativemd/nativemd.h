@@ -130,6 +130,15 @@ const uint8_t *nmd_rom(size_t *size);
 #define NMD_FB_STRIDE 424
 #define NMD_WIDTH_MAX 424
 const uint32_t *nmd_framebuffer(int *width, int *height);
+/*
+ * A wide picture's ends (a mod; docs/mods.md): the picture's first `left` and last `right`
+ * pixels are black, for the parts of the sides past a level's ends, where the planes hold
+ * nothing the game meant to show (the console never showed past them). Each clamped to the
+ * side ((width - 320) / 2): the 320 view is never touched; no effect without a wide picture.
+ * Kept until changed (0, 0 at nmd_init); not machine state (not in state files: the game
+ * sets it again as it runs).
+ */
+void nmd_wide_blank(unsigned left, unsigned right);
 
 /*
  * Machine state snapshot (docs/harness.md, "State files"): CPU registers,

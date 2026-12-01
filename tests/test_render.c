@@ -90,6 +90,23 @@ static void test_wide(void)
     CHECK(pixel(380, 40) == WHITE && pixel(387, 40) == WHITE && pixel(379, 40) == BLUE, "wide: sprite right of the view");
     CHECK(pixel(10, 50) == WHITE && pixel(9, 50) == BLUE, "wide: sprite left of the view");
     CHECK(pixel(112, 60) == WHITE && pixel(72, 60) == BLUE, "wide: ordinary sprite, shifted with the view");
+
+    /* The ends blanked: plane A on line 8 at picture x 32-39, 40-47 (the view's first
+     * cell) and 368-375. */
+    put16(0xC000 + (64 + 63) * 2, 0x2003);
+    put16(0xC000 + (64 + 0) * 2, 0x2003);
+    put16(0xC000 + (64 + 41) * 2, 0x2003);
+    nmd_run_frames(1);
+    CHECK(pixel(32, 8) == WHITE && pixel(40, 8) == WHITE && pixel(368, 8) == WHITE, "wide: plane A at the ends");
+    nmd_wide_blank(36, 8);
+    nmd_run_frames(1);
+    CHECK(pixel(32, 8) == 0xFF000000u && pixel(0, 100) == 0xFF000000u && pixel(36, 8) == WHITE &&
+          pixel(368, 8) == WHITE && pixel(392, 100) == 0xFF000000u && pixel(391, 100) == BLUE, "wide: the ends blanked");
+    nmd_wide_blank(100, 100);                           /* clamped to the sides: 40 */
+    nmd_run_frames(1);
+    CHECK(pixel(39, 8) == 0xFF000000u && pixel(40, 8) == WHITE && pixel(368, 8) == 0xFF000000u &&
+          pixel(359, 100) == BLUE, "wide: blanked up to the view only");
+    nmd_wide_blank(0, 0);
     setup_width = 0;
 }
 

@@ -157,6 +157,12 @@ static void draw_sprites(unsigned line, px *out, unsigned width)
     }
 }
 
+void nmd_wide_blank(unsigned left, unsigned right)
+{
+    NMD.wide_blank[0] = left;
+    NMD.wide_blank[1] = right;
+}
+
 void vdp_render_line(unsigned line)
 {
     if (line >= NMD_FB_HEIGHT || NMD.cfg.no_render) return;
@@ -187,6 +193,11 @@ void vdp_render_line(unsigned line)
         else                           top = NULL;
         row[x] = top ? rgb(V.cram[top->col]) : backdrop;
     }
+    unsigned side = wide_off(width);                    /* past the ends: black */
+    unsigned bl = NMD.wide_blank[0] < side ? NMD.wide_blank[0] : side;
+    unsigned br = NMD.wide_blank[1] < side ? NMD.wide_blank[1] : side;
+    for (unsigned x = 0; x < bl; x++) row[x] = 0xFF000000u;
+    for (unsigned x = width - br; x < width; x++) row[x] = 0xFF000000u;
     if ((V.reg[0] & 0x20) && width <= 320)              /* left column blank (not in a wide picture) */
         for (unsigned x = 0; x < 8; x++) row[x] = backdrop;
     for (unsigned x = width; x < NMD_FB_WIDTH; x++) row[x] = 0xFF000000u;

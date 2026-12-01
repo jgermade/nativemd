@@ -101,6 +101,7 @@ typedef struct nmd_machine {
     uint64_t        stall_frames;  /* frames still to pass with the game frozen (stall_cycles) */
     bool            started;
     bool            finished;
+    unsigned        wide_blank[2]; /* nmd_wide_blank: left, right (not state) */
 } nmd_machine;
 
 extern nmd_machine NMD;
