@@ -51,7 +51,7 @@ objects over the wider view.
 |---|---|---|
 | `widescreen` | tile streaming: LoadTilesAsYouMove / DrawChunks draw the columns of the wider view (camera - side - 16 .. camera + 320 + side + 16); objects: ObjPosLoad's load window and `out_of_range` widened by the side, BuildSprites' X culling (the side on each edge); the HUD moved left by the side (its sprites are screen-fixed); screens drawn for 320 (title, special stage, ending, continue, level select): left as they are (the sides show what the planes hold) or blanked | no camera change; ~70 places mention 320 / 160 / the culling window (23 files): each reviewed, few need a hook |
 | `fixbugs` | the disassembly's `FixBugs` branches, one switch each or grouped (sound, collision, debug mode, art) | the C already notes every FixBugs = 0 choice |
-| `input-early` | ReadJoypads also at the start of the main loop's frame (before the game's logic): one frame less input lag | demos read recorded input: off in demo mode |
+| `input-early` | VBlank's ReadJoypads moved to when WaitForVBlank returns (the start of the frame's code): one frame less input lag | moved, not added; demos read recorded input: off in demo mode |
 | `art` | replacement art / palettes through the engine's overrides | |
 
 ## Checks
@@ -112,3 +112,17 @@ the special stage): states captured on the original ROM hold its addresses, so n
 from a state. The disassembly's fixes are reproduced as they are, oddities included (e.g.
 Pow_Delete's `bmi .return`, ChkPartiallyVisible comparing d1 with 224).
 Unused objects (the unused switch $1D, the sideways stomper $45) have none of the hooks.
+
+## input-early: the pad read when the frame's code starts (done 2026-12-01)
+
+The engine samples the pad between frames; Sonic 1 reads it in VBlank, at the end of the
+frame before the code that acts on it. With `--mod input-early` the client defers VBlank's
+ReadJoypads to the moment WaitForVBlank returns: the same read, in the same order with
+respect to the game's own writes to the pad bytes (the level start clears them, so a button
+still held reads as newly pressed), keeping the registers the interrupt would have saved
+(Level_DelayLoop counts in d1: a first version clobbered it), but of a pad one frame newer.
+Hence an equality, the mod's check (the client's `scripts/input_early.sh`): a run with the
+mod and its input one frame later gives, frame by frame, the pictures of the run without
+the mod. Latency (the client's `input_latency.sh`, from the sample to the picture): 3
+frames in the contract's order, 2 with early display, 1 with early display and the mod.
+Off in demos (recorded input).
