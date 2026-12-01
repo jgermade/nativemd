@@ -6,7 +6,8 @@
  * Keys: arrows = D-pad, A / S / D = A / B / C, Z / X / C = X / Y / Z, Enter = Start,
  * Alt+Enter (Cmd+Enter on macOS) = fullscreen, P = pause, Tab (held) = fast forward,
  * Caps Lock on = HUD (frame rate, region and rate, VSync, display refresh; the frame rate is
- * always in the title), V = VSync on / off and F = frame delay on / off (both with the HUD on), M = mute, Esc = quit. X / Y / Z / Mode reach games once io.c has the 6-button protocol.
+ * always in the title), V = VSync on / off and F = frame delay on / off (both with the HUD on), M = mute, Esc = the menu
+ * (video options, the game's options and mods, quit). X / Y / Z / Mode reach games once io.c has the 6-button protocol.
  * Controllers: D-pad or left stick, A / B / X = A / B / C, LB / Y / RB = X / Y / Z,
  * Back = Mode, Start.
  */
@@ -27,6 +28,8 @@ nmd_sdl *nmd_sdl_open(const char *title, const char *region, int scale, bool ful
 /* A wide picture (nmd_config.width > 320): the window's width for it at the same scale. */
 void     nmd_sdl_set_width(nmd_sdl *s, int width);
 nmd_host nmd_sdl_host(nmd_sdl *s);        /* present_frame, poll_pad, time_us, push_audio */
+/* The game's options (nmd_game.options), listed in the menu (Esc). */
+void     nmd_sdl_set_options(nmd_sdl *s, const nmd_option *options, size_t count);
 bool     nmd_sdl_quit_requested(const nmd_sdl *s);
 void     nmd_sdl_close(nmd_sdl *s);
 

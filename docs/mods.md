@@ -159,3 +159,24 @@ a ROM address.
 - Next: 2x / 4x images; a tool listing the tiles of a frame with their patterns (to write
   packs); kind B.
 
+## Options: mods changed while playing (2026-12-01)
+
+The user asked for a pause menu with the video options and the mods. A game declares its
+options in `nmd_game.options` (`nmd_option`, cart.h: name, label, value labels, get / set,
+a note); the engine only carries them. `nmd_set_width` / `nmd_set_early_display` change
+those settings between frames.
+
+- Desktop host (`host/sdl`): Esc (a controller's Back) opens the menu; the game holds, the
+  picture dimmed behind. Video: window size, fullscreen, VSync, frame delay, early display,
+  statistics (the HUD, also Caps Lock); Game: the game's options; Continue, Quit. Up /
+  Down, Left / Right (Enter / A: next value), Esc / B / Back closes; buttons held when it
+  closes reach the game only after a release. A new picture width keeps the window's scale.
+- Headless runs: `--set NAME=VALUE@N` sets an option after frame N, as the menu would
+  (hybrid tools), for checks and screenshots of changes while playing.
+- Sonic 1 (client `mods.c`): widescreen 320 / 352 / 384 / 400 / 416 (the planes drawn
+  again at the next VBlank in a level: the strips only draw what scrolls in), its HUD
+  place, transparency off / soft / normal / strong, input latency (early read), fix bugs.
+  Mods off, the hooks cost nothing: check.sh unchanged.
+- Width: the engine rounds to a multiple of 16, so the `--width 424` used before was 416;
+  the option offers 416. Not yet: options saved between runs.
+

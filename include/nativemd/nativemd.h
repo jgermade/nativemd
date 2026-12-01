@@ -140,6 +140,14 @@ const uint32_t *nmd_framebuffer(int *width, int *height);
  */
 void nmd_wide_blank(unsigned left, unsigned right);
 
+/* Between frames (e.g. from a host's menu): nmd_config.width (0 or 336-424; the picture's
+ * width from the next frame) and early_display (the frame order from the next frame; each
+ * frame keeps one VBlank either way). */
+void     nmd_set_width(unsigned width);
+unsigned nmd_get_width(void);
+void     nmd_set_early_display(bool on);
+bool     nmd_get_early_display(void);
+
 /*
  * Art packs (a mod; docs/mods.md, "Art overrides", kind A): the renderer draws some 8x8
  * tiles differently. An entry is keyed by a tile's pattern (its 32 bytes in VRAM, 4 bits a

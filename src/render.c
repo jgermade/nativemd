@@ -254,6 +254,11 @@ static void compose_blended(uint32_t *row, unsigned width, const px *a, const px
     }
 }
 
+void nmd_set_width(unsigned width) { NMD.cfg.width = width > 320 && width <= NMD_WIDTH_MAX ? width & ~15u : 0; }
+unsigned nmd_get_width(void) { return NMD.cfg.width; }
+void nmd_set_early_display(bool on) { NMD.cfg.early_display = on; }
+bool nmd_get_early_display(void) { return NMD.cfg.early_display; }
+
 void nmd_wide_blank(unsigned left, unsigned right)
 {
     NMD.wide_blank[0] = left;

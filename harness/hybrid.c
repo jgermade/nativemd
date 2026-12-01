@@ -14,6 +14,9 @@
  *   --native      no oracle: the engine alone, an address without C is fatal
  *   --rom-writes  ignore (default; traced and reported at the end) or fatal
  *   --screenshot  N:FILE.png: the picture after N frames (repeatable)
+ *   --set NAME=VALUE@N: the game's option NAME (nmd_game.options) set to the value labelled
+ *                 VALUE (or its index) after frame N, as the play host's menu would: between
+ *                 frames (repeatable)
  *   --frame-hashes FILE: one line per presented frame, "FRAME HASH" (FNV-1a of the picture),
  *                 to find the first frame two runs differ in (e.g. an input's response)
  *   --region      jp (default; Japan, NTSC), us (overseas, NTSC), eu (overseas, PAL 50 Hz)
@@ -38,6 +41,30 @@ static struct { uint64_t frame; const char *path; } shots[MAX_SHOTS];
 static int nshots;
 static FILE *frame_hashes;
 static void (*null_present)(void *, uint64_t, const uint32_t *, int, int);
+#define MAX_SETS 32
+static struct { uint64_t frame; const nmd_option *opt; int value; } sets[MAX_SETS];
+static int nsets;
+
+/* --set NAME=VALUE@N: the option and the value's index (a label or a number). */
+static bool parse_set(const nmd_game *game, const char *v)
+{
+    char name[64], value[64];
+    unsigned long long frame;
+    if (nsets == MAX_SETS || sscanf(v, "%63[^=]=%63[^@]@%llu", name, value, &frame) != 3) return false;
+    for (size_t i = 0; i < game->option_count; i++) {
+        const nmd_option *o = &game->options[i];
+        if (strcmp(o->name, name)) continue;
+        int count = o->count > 0 ? o->count : 2, idx = -1;
+        static const char *const off_on[] = { "off", "on" };
+        const char *const *vals = o->values ? o->values : off_on;
+        for (int k = 0; k < count; k++) if (!strcmp(vals[k], value)) idx = k;
+        if (idx < 0) { char *end; long n = strtol(value, &end, 10); if (!*end && n >= 0 && n < count) idx = (int)n; }
+        if (idx < 0) return false;
+        sets[nsets].frame = frame; sets[nsets].opt = o; sets[nsets].value = idx; nsets++;
+        return true;
+    }
+    return false;
+}
 
 static void present(void *user, uint64_t frame, const uint32_t *argb, int width, int height)
 {
@@ -50,6 +77,8 @@ static void present(void *user, uint64_t frame, const uint32_t *argb, int width,
     for (int i = 0; i < nshots; i++)
         if (shots[i].frame == frame + 1 && !nmd_png_write(shots[i].path, argb, width, height, NMD_FB_STRIDE))
             fprintf(stderr, "nmd-hybrid: cannot write %s\n", shots[i].path);
+    for (int i = 0; i < nsets; i++)
+        if (sets[i].frame == frame + 1 && sets[i].opt->set) sets[i].opt->set(sets[i].value);
 }
 
 static void fatal_handler(const char *msg)
@@ -94,6 +123,10 @@ int nmd_hybrid_main(int argc, char **argv, const nmd_game *game)
         else if (!strcmp(a, "--wav") && v)        { wav_path = v; i++; }
         else if (!strcmp(a, "--frame-hashes") && v) {
             if (!(frame_hashes = fopen(v, "w"))) { perror(v); return 2; }
+            i++;
+        }
+        else if (!strcmp(a, "--set") && v) {
+            if (!parse_set(game, v)) { fprintf(stderr, "nmd-hybrid: bad --set '%s' (NAME=VALUE@FRAME, an option of the game)\n", v); return 2; }
             i++;
         }
         else if (!strcmp(a, "--screenshot") && v) {

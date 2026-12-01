@@ -76,6 +76,25 @@ typedef struct nmd_z80_routine {
 } nmd_z80_routine;
 
 /*
+ * An option the player can change while playing (docs/mods.md, "Options"): a game's mods
+ * (and anything else it lets the player choose), listed by the host's menu, which knows
+ * nothing of what they do. Values are indices 0 .. count - 1 with a label each (NULL
+ * values: "off" / "on", count 2). get / set run between frames (the game suspended at its
+ * wait point): set applies the value at once, or arranges for the game to apply it at its
+ * next frame. `note` (or NULL) says anything the player should know (e.g. what takes effect
+ * at the next level), shown with the selected option.
+ */
+typedef struct nmd_option {
+    const char         *name;       /* the command line's --mod NAME[=VALUE] */
+    const char         *label;      /* in the menu */
+    const char *const  *values;
+    int                 count;
+    int               (*get)(void);
+    void              (*set)(int value);
+    const char         *note;
+} nmd_option;
+
+/*
  * What a game links in: its name, its routine table (which must contain the
  * reset PC and every interrupt handler it enables) and optional chips; its Z80
  * program's routine table (the entry at 0000 and, with interrupts, 0038), if any.
@@ -90,6 +109,8 @@ typedef struct nmd_game {
     nmd_mapper         mapper;
     const nmd_z80_routine *z80_routines;
     size_t             z80_routine_count;
+    const nmd_option  *options;        /* the player's options (mods); may be none */
+    size_t             option_count;
 } nmd_game;
 
 /* Parse the header of a ROM image. Returns false if the image is too small. */
