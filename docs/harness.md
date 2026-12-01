@@ -212,10 +212,13 @@ A / B / C, Z / X / C = X / Y / Z (games see them once `io.c` has the 6-button pr
 Enter = Start, Alt+Enter (Cmd+Enter on macOS) = fullscreen, P = pause, Tab (held) = fast
 forward, Caps Lock = HUD, V = VSync, M = mute, Esc = quit.
 
-Sound goes to an SDL audio queue (48 kHz) kept about 50 ms deep: each frame's samples are
-stretched or squeezed by at most 0.5 % toward that depth, so the video pacing and the sound
-card's clock never drift apart audibly; a queue that ran dry restarts with that much
-silence. Nothing is queued while paused or fast-forwarding.
+Sound goes to an SDL audio queue (48 kHz) kept about 30 ms deep (the device's buffer: 256
+samples): each frame's samples are stretched or squeezed by at most 0.5 % toward that depth,
+so the video pacing and the sound card's clock never drift apart audibly; a queue that ran
+dry restarts with that much silence, one far too deep skips a frame's samples. Nothing is
+queued while paused or fast-forwarding. The HUD (Caps Lock) shows the queue's depth (now
+and its lowest over the last half second) and the gaps so far (dry / dropped); the window
+title counts gaps, and they are printed at exit.
 
 ## Sound checks
 
