@@ -8,8 +8,10 @@
 #ifndef NATIVEMD_HOST_H
 #define NATIVEMD_HOST_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -44,21 +46,36 @@ typedef struct nmd_host {
     void (*present_frame)(void *user, uint64_t frame, const uint32_t *argb,
                           int width, int height);
 
-    /* Interleaved stereo int16 samples. */
+    /*
+     * Interleaved stereo int16 samples at audio_rate, once per frame (after the
+     * frame's VINT, before present_frame): about audio_rate / 60 (NTSC) or / 50 (PAL).
+     */
     void (*push_audio)(void *user, const int16_t *samples, size_t frames);
 
     /* Button state (NMD_PAD_*) for a port (0 or 1), sampled once per frame. */
     uint16_t (*poll_pad)(void *user, int port, uint64_t frame);
+
+    /* Output rate for push_audio in Hz; 0 = 48000. */
+    unsigned audio_rate;
 } nmd_host;
 
-/* Headless host: no window, no audio; optional scripted input. */
+/*
+ * Headless host: no window; optional scripted input; the sound, optionally, to a WAV
+ * file (16-bit stereo at the host's audio_rate) for checks.
+ */
 typedef struct nmd_null_host {
     const uint16_t *script[2]; /* per-port button state per frame, or NULL */
     size_t          script_len[2];
     uint64_t        frames_presented;
+    FILE           *wav;       /* set by nmd_null_host_wav_open */
+    uint64_t        wav_frames;
 } nmd_null_host;
 
 nmd_host nmd_null_host_make(nmd_null_host *state);
+/* Write the sound to path from now on (h: the host made from state). False on error. */
+bool nmd_null_host_wav_open(nmd_null_host *state, nmd_host *h, const char *path);
+/* Finish the WAV file (its header's sizes) and close it. False on error. */
+bool nmd_null_host_wav_close(nmd_null_host *state);
 
 #ifdef __cplusplus
 }

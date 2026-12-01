@@ -80,4 +80,11 @@ bool oracle_parse_rom_writes(const char *text, nmd_rom_writes *out);
 /* --region: jp (domestic, NTSC 60 Hz), us (overseas, NTSC), eu (overseas, PAL 50 Hz). */
 bool oracle_parse_region(const char *text, nmd_video *video, bool *overseas);
 
+/*
+ * nmd-oracle's command line (oracle_cli.c) for a game: the original 68000 code, the game's
+ * Z80 program (its z80_routines) and chips; NULL for none (nmd-oracle). A game's runner
+ * links it to give the oracle's full runs the game's Z80 (e.g. the DAC in --wav).
+ */
+int nmd_oracle_main(int argc, char **argv, const nmd_game *game);
+
 #endif

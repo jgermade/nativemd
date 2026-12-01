@@ -1,12 +1,12 @@
 /*
  * sdl_host.h - the desktop host (SDL2): a window with the engine's picture, keyboard and
- * game controllers as pad 1, frame pacing at the video rate. Optional: built only when
+ * game controllers as pad 1, frame pacing at the video rate, sound (SDL audio queue). Optional: built only when
  * SDL2 is found. Everything platform-specific stays here, outside the engine.
  *
  * Keys: arrows = D-pad, A / S / D = A / B / C, Z / X / C = X / Y / Z, Enter = Start,
  * Alt+Enter (Cmd+Enter on macOS) = fullscreen, P = pause, Tab (held) = fast forward,
  * Caps Lock on = HUD (frame rate, region and rate, VSync, display refresh; the frame rate is
- * always in the title), V = VSync on / off, Esc = quit. X / Y / Z / Mode reach games once io.c has the 6-button protocol.
+ * always in the title), V = VSync on / off and F = frame delay on / off (both with the HUD on), M = mute, Esc = quit. X / Y / Z / Mode reach games once io.c has the 6-button protocol.
  * Controllers: D-pad or left stick, A / B / X = A / B / C, LB / Y / RB = X / Y / Z,
  * Back = Mode, Start.
  */
@@ -24,7 +24,9 @@ typedef struct nmd_sdl nmd_sdl;
  * (message on stderr). */
 nmd_sdl *nmd_sdl_open(const char *title, const char *region, int scale, bool fullscreen, bool vsync,
                       nmd_video video);
-nmd_host nmd_sdl_host(nmd_sdl *s);        /* present_frame, poll_pad, time_us */
+/* A wide picture (nmd_config.width > 320): the window's width for it at the same scale. */
+void     nmd_sdl_set_width(nmd_sdl *s, int width);
+nmd_host nmd_sdl_host(nmd_sdl *s);        /* present_frame, poll_pad, time_us, push_audio */
 bool     nmd_sdl_quit_requested(const nmd_sdl *s);
 void     nmd_sdl_close(nmd_sdl *s);
 

@@ -537,6 +537,14 @@ static void sample_pads(uint64_t frame)
     }
 }
 
+/* The 68000's time in the current frame, for the sound of full runs. */
+static uint64_t frame_start_cycles, run_cycles_done;
+static uint32_t frame_cpu_clock(void)
+{
+    uint64_t c = run_cycles_done + (uint64_t)m68k_cycles_run() - frame_start_cycles;
+    return (uint32_t)(c * 7);
+}
+
 bool oracle_run_frames(uint64_t frames, uint32_t resume_pc)
 {
     frames_mode = true;
@@ -553,7 +561,9 @@ bool oracle_run_frames(uint64_t frames, uint32_t resume_pc)
     }
     sample_pads(0);
     uint64_t mclk_done = 0, cycles_done = 0;
+    nmd_sound_set_cpu_clock(frame_cpu_clock);
     for (uint64_t frame = 0; pending_action != ACT_RETURNED; frame++) {
+        frame_start_cycles = cycles_done;
         /* Games run long stretches with VINT masked (checksums, decompression):
          * allow a generous number of video frames per requested VINT. */
         if (frame > frames * 4 + 600) {
@@ -576,10 +586,17 @@ bool oracle_run_frames(uint64_t frames, uint32_t resume_pc)
             update_irq();
             mclk_done += MCLK_PER_LINE;
             uint64_t target = mclk_done / 7;
-            while (cycles_done < target && pending_action != ACT_RETURNED)
+            while (cycles_done < target && pending_action != ACT_RETURNED) {
+                run_cycles_done = cycles_done;
                 cycles_done += (uint64_t)m68k_execute((int)(target - cycles_done));
+            }
         }
+        /* The frame's sound (a frame here runs from line 0, not from VBlank as on the engine). */
+        run_cycles_done = cycles_done;
+        z80_run_frame();
+        sound_end_frame();
     }
+    nmd_sound_set_cpu_clock(NULL);
     regs_to_engine();
     frames_mode = false;
     pending_action = ACT_NONE;
@@ -626,9 +643,11 @@ static bool run_routine(uint32_t addr, bool irq, uint64_t max_cycles, bool diver
     pending_action = ACT_NONE;
 
     bool ok = true;
-    uint64_t cycles = 0;
+    uint64_t cycles = 0, handler_cycles = 0;   /* handler_cycles: original code of an interrupt handler */
     for (;;) {
-        cycles += (uint64_t)m68k_execute(100000);
+        int ran = m68k_execute(100000);
+        cycles += (uint64_t)ran;
+        handler_cycles += (uint64_t)ran;
         action a = pending_action;
         uint32_t at = action_pc; /* locals: nested runs reuse the globals */
         pending_action = ACT_NONE;
@@ -662,6 +681,10 @@ static bool run_routine(uint32_t addr, bool irq, uint64_t max_cycles, bool diver
         }
     }
     regs_to_engine();
+    /* A handler's original code as long as a whole frame or more: the time it takes, as
+     * stall_cycles declares it in C (an interrupt handler's busy wait). Shorter handlers
+     * are ordinary ones and take no time, as their C does. */
+    if (irq && divert && handler_cycles * 7u >= sound_frame_clocks()) nmd_stall(handler_cycles);
 
     if (irq) irq_depth--;
     divert_to_c = outer_divert;

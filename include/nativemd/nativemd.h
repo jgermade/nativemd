@@ -45,6 +45,27 @@ typedef struct nmd_config {
     nmd_host       host;
     nmd_rom_writes rom_writes;
     bool           no_render;  /* headless runs: skip drawing (the framebuffer is not updated) */
+    /*
+     * Early display (for play; off for verification): each frame runs the game's code,
+     * then VBlank (VINT), then the active display, instead of the contract's game code,
+     * active display, VBlank. The picture then shows what the VBlank just sent to the VDP,
+     * as the console's next scanout does, one frame sooner: a press is on screen a frame
+     * earlier. The game sees the same events in the same order, the active display (and
+     * its HINTs) placed after VINT rather than before; traces differ from the contract's.
+     */
+    bool           early_display;
+    /*
+     * A wide picture (a mod; docs/mods.md): in H40, the renderer draws this many pixels
+     * (336-424, a multiple of 16) instead of 320; 0 = the hardware's width. The 320-pixel
+     * view sits in the middle, with (width - 320) / 2 more on each side: more of the planes
+     * (scrolled as the view) and sprites whose 9-bit X reaches there (X 128 - that much to
+     * 447 + that much: up to 52 px each side at 424). Nothing else changes: VRAM, registers
+     * and timing are the same. The window plane stays in the 320 view; two-cell vertical
+     * scroll extends its edge columns; the left-column blank is off; the per-line sprite
+     * and dot limits scale with the width. The game decides what to draw there (its tile
+     * streaming, object ranges, sprite culling: game mods).
+     */
+    unsigned       width;
 } nmd_config;
 
 /*
@@ -77,6 +98,12 @@ void nmd_set_entry(uint32_t pc);
 /* The address the game's main routine starts at: the reset PC or nmd_set_entry's. */
 uint32_t nmd_entry_pc(void);
 
+/*
+ * stall_cycles (machine.h) without its interrupt-mask check: for harnesses that run
+ * original interrupt handlers and know their cycles (the oracle's hybrid mode).
+ */
+void nmd_stall(uint64_t cycles);
+
 /* True once the game's main routine has returned (normally never). */
 bool nmd_game_finished(void);
 
@@ -97,14 +124,26 @@ uint16_t      *nmd_vsram(void);      /* 40 words */
 uint8_t       *nmd_vdp_regs(void);   /* 24 bytes */
 uint8_t       *nmd_z80_ram(void);    /* 8 KB   */
 const uint8_t *nmd_rom(size_t *size);
-/* The picture of the last frame (render.c): 0xFFRRGGBB pixels, rows of 320; width 320
- * (H40) or 256 (H32), height 224 or 240 (the active lines). */
+/* The picture of the last frame (render.c): 0xFFRRGGBB pixels, rows NMD_FB_STRIDE pixels
+ * apart; width 320 (H40) or 256 (H32), or nmd_config.width (a wide picture), height 224
+ * or 240 (the active lines). */
+#define NMD_FB_STRIDE 424
+#define NMD_WIDTH_MAX 424
 const uint32_t *nmd_framebuffer(int *width, int *height);
+/*
+ * A wide picture's ends (a mod; docs/mods.md): the picture's first `left` and last `right`
+ * pixels are black, for the parts of the sides past a level's ends, where the planes hold
+ * nothing the game meant to show (the console never showed past them). Each clamped to the
+ * side ((width - 320) / 2): the 320 view is never touched; no effect without a wide picture.
+ * Kept until changed (0, 0 at nmd_init); not machine state (not in state files: the game
+ * sets it again as it runs).
+ */
+void nmd_wide_blank(unsigned left, unsigned right);
 
 /*
  * Machine state snapshot (docs/harness.md, "State files"): CPU registers,
- * RAM, VRAM, CRAM, VSRAM, VDP registers, Z80 RAM, and the VDP / I/O / Z80
- * latches. Used to capture the inputs of a routine on the oracle and replay
+ * RAM, VRAM, CRAM, VSRAM, VDP registers, Z80 RAM, the VDP / I/O / Z80
+ * latches and the PSG's registers. Used to capture the inputs of a routine on the oracle and replay
  * them on the candidate.
  */
 typedef struct nmd_state_image {
@@ -127,6 +166,11 @@ typedef struct nmd_state_image {
     uint32_t  z80_bank;
     uint8_t   ym_addr[2];
     uint8_t   ym_reg[2][256];
+    /* PSG registers (state version 3) */
+    uint16_t  psg_tone[3];
+    uint8_t   psg_vol[4];      /* attenuation, 15 = off */
+    uint8_t   psg_noise;
+    uint8_t   psg_latch;       /* channel * 2 + (1: volume) */
 } nmd_state_image;
 
 bool nmd_state_save(const char *path);   /* capture + write */

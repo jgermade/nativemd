@@ -7,17 +7,18 @@ interrupts, sound, controllers, saves and frame pacing.
 
 Fidelity: **behaviour-exact, not cycle-exact.** See [docs/contract.md](docs/contract.md).
 
-Status: early draft (contract 0.1). Headless core and a verification harness: an oracle
-(Musashi running the original 68000 code on the same hardware model), per-routine suites,
-hybrid execution (original code and C mixed in one run), state fuzzing and per-suite
-coverage of the original code. A `hello` program's C matches its 68000 code access for
-access. The first real client, a Sonic 1 decompilation kept in a separate repository, has
-84 routines in C (about 13.5 % of the game's 68000 instructions are reachable from them),
-including the per-frame object loop, level collision, Sonic's collision with objects and
-his ground movement. Each one is verified the same way: suites on real, fuzzed and edge
-states, a coverage report, and hybrid runs that match runs without the C access for access.
-Rendering, the Z80 scheduler and sound are not implemented yet. Current plan:
-[ROADMAP/2026-11-25](ROADMAP/2026-11-25/update.md).
+Status: early draft (contract 0.1). The engine runs games' C with the VDP's picture
+(rendering of mode 5, line by line), sound (YM2612 through ymfm, the PSG, the Z80 program
+as a coroutine with its own clock) and a desktop host (SDL2: window, pads, audio). The
+verification harness has an oracle (Musashi running the original 68000 code on the same
+hardware model), per-routine suites, hybrid execution (original code and C mixed in one
+run), state fuzzing and per-suite coverage of the original code. A `hello` program's C
+matches its 68000 code access for access. The first real client, a Sonic 1 decompilation
+kept in a separate repository, has C for every routine a player reaches (371, its sound
+driver and its Z80 DAC driver included), each verified with suites on real, fuzzed and
+edge states and with hybrid runs that match runs without the C access for access. Its
+sound is compared with reference emulators (`docs/harness.md`, "Sound checks"). Current
+plan: [ROADMAP/2026-11-30](ROADMAP/2026-11-30/update-sound.md).
 
 ## Build
 
@@ -54,6 +55,8 @@ options to the game. Needs access to the private repository and SDL2.
 - `tests/` — unit tests and `hello` (68000 source, C, generated ROM, golden files).
 - `docs/` — contract, trace format, verification harness.
 - `third_party/musashi/` — Musashi 68000 core (MIT), used only by the oracle and tools.
+- `third_party/ymfm/` — ymfm (BSD-3-Clause): the YM2612's synthesis, part of the engine.
+  Clients link a little C++ (their CMake project may enable only C).
 - [`ROADMAP/`](ROADMAP/) — the plan by date. [`RECORD/`](RECORD/) — project memory.
 - [`AGENTS.md`](AGENTS.md) — rules for agents and humans.
 

@@ -36,7 +36,53 @@ typedef struct nmd_z80 {
     uint8_t  ym_addr[2];
     uint8_t  ym_reg[2][256];
     uint8_t  psg_last;
+    bool     restart;      /* reset asserted since the program last started */
+    uint32_t clock;        /* the Z80's time in master clocks from the frame's start */
 } nmd_z80;
+
+/* sound.c / psg.c */
+#define NMD_MASTER_NTSC 53693175u
+#define NMD_MASTER_PAL  53203424u
+#define NMD_PSG_MAX     1200       /* one PSG channel at full volume: a full FM sine is ~3.1x its RMS */
+
+enum { SND_YM = 0, SND_PSG = 1 };
+typedef struct snd_event {
+    uint32_t when;                 /* master clocks from the start of the frame */
+    uint8_t  dev, port, val;
+} snd_event;
+
+typedef struct nmd_psg {
+    uint16_t tone[3];
+    uint8_t  vol[4];               /* attenuation, 15 = off */
+    uint8_t  noise;                /* FB, NF1, NF0 */
+    uint8_t  latch;                /* channel * 2 + (1: volume) */
+    uint16_t count[4];
+    uint8_t  out[4];
+    uint8_t  noise_ff;
+    uint16_t lfsr;
+    uint32_t phase;                /* master clocks not yet ticked */
+    int32_t  last;
+} nmd_psg;
+
+typedef struct nmd_sound {
+    nmd_psg    psg;
+    snd_event *events;
+    size_t     head, count, cap; /* events[head..count) are still to play */
+    uint32_t   cpu_cursor;         /* time given to the next 68000 write */
+#define SND_BUS_MAX 16
+    uint32_t   bus_begin[SND_BUS_MAX], bus_end[SND_BUS_MAX];   /* BUSREQ held this frame */
+    unsigned   bus_count;
+    bool       bus_open;
+    uint32_t   bus_start;
+    uint32_t   next_sample;        /* time of the next YM sample in the coming frame */
+    uint64_t   samples;            /* YM samples generated */
+    int64_t    rs_pos;
+    int32_t    rs_prev[2];
+    int32_t    dc_x[2];           /* DC blocker */
+    double     dc_y[2];
+    int16_t   *out;                /* this frame's output, interleaved stereo */
+    size_t     out_count, out_cap;
+} nmd_sound;
 
 typedef struct nmd_machine {
     nmd_config      cfg;
@@ -48,11 +94,14 @@ typedef struct nmd_machine {
     nmd_vdp         vdp;
     nmd_io          io;
     nmd_z80         z80;
+    nmd_sound       snd;
     nmd_chip        chips[NMD_MAX_CHIPS];
     size_t          chip_count;
     uint64_t        frame;
+    uint64_t        stall_frames;  /* frames still to pass with the game frozen (stall_cycles) */
     bool            started;
     bool            finished;
+    unsigned        wide_blank[2]; /* nmd_wide_blank: left, right (not state) */
 } nmd_machine;
 
 extern nmd_machine NMD;
@@ -82,6 +131,12 @@ void nmd_trace_poll_begin(void);
 void nmd_trace_poll_pause(void);  /* around interrupt handlers */
 void nmd_trace_poll_resume(void);
 void nmd_trace_poll_end(void);
+/* The same per bus (the functions above are the 68000's). */
+void nmd_trace_poll_begin_bus(nmd_trace_bus b);
+void nmd_trace_poll_pause_bus(nmd_trace_bus b);
+void nmd_trace_poll_resume_bus(nmd_trace_bus b);
+void nmd_trace_poll_end_bus(nmd_trace_bus b);
+bool nmd_trace_poll_active_bus(nmd_trace_bus b);
 
 /* vdp.c */
 void     vdp_reset(void);
@@ -95,7 +150,7 @@ bool     vdp_line(unsigned line);       /* true when a HINT should be raised */
 void     vdp_end_active(void);          /* VBlank starts; VINT pending */
 void     vdp_vint_ack(void);
 /* render.c: the picture, one active line at a time (called by vdp_line). */
-#define NMD_FB_WIDTH  320
+#define NMD_FB_WIDTH  NMD_FB_STRIDE
 #define NMD_FB_HEIGHT 240
 extern uint32_t nmd_fb[NMD_FB_WIDTH * NMD_FB_HEIGHT];
 void     vdp_render_line(unsigned line);
@@ -114,6 +169,36 @@ void     z80_area_wr8(uint32_t addr, uint8_t v);
 uint16_t z80_ctrl_rd16(uint32_t addr);
 void     z80_ctrl_wr16(uint32_t addr, uint16_t v);
 void     psg_write(uint8_t v);
+void     z80_run_frame(void);            /* after VINT: the Z80 program to the frame's end */
+void     z80_shutdown(void);
+
+/* sound.c: `when` < 0 for a 68000 write (no clock), else master clocks into the frame. */
+void     sound_reset(void);
+void     sound_shutdown(void);
+void     sound_ym_write(unsigned port, uint8_t v, int32_t when);
+void     sound_psg_write(uint8_t v, int32_t when);
+void     sound_advance_to(uint32_t t);   /* generate up to master clock t of this frame */
+void     sound_end_frame(void);          /* after VINT and the Z80: the frame's samples to the host */
+void     sound_restore(void);            /* after a state is applied */
+uint32_t sound_frame_clocks(void);
+void     sound_bus_held(bool held);       /* the 68000's BUSREQ (the Z80 stops meanwhile) */
+/* The Z80's time after running `run` master clocks from `from`, BUSREQ holds skipped. */
+uint32_t sound_z80_advance(uint32_t from, uint32_t run);
+/* For a harness that runs the 68000 with cycles (the oracle's full runs): the time of its
+ * writes, master clocks from the start of the sound frame. NULL: the contract's spacing. */
+typedef uint32_t (*nmd_sound_clock_fn)(void);
+void     nmd_sound_set_cpu_clock(nmd_sound_clock_fn fn);
+
+/* psg.c */
+void     psg_reset(void);
+void     psg_apply(uint8_t v);
+int32_t  psg_run(uint32_t master_clocks);
+
+/* ym2612.cpp (ymfm) */
+void     ym2612_reset(void);
+void     ym2612_write(unsigned port, uint8_t v);
+uint8_t  ym2612_status(void);
+void     ym2612_generate(int32_t *left, int32_t *right);
 
 /* Big-endian helpers */
 static inline uint16_t be16(const uint8_t *p) { return (uint16_t)(p[0] << 8 | p[1]); }

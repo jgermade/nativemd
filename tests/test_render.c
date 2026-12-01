@@ -28,12 +28,14 @@ static uint8_t rom[0x1000];
 static uint8_t *vram, *reg;
 static uint16_t *cram, *vsram;
 
+static unsigned setup_width;                           /* nmd_config.width (0: the hardware's) */
+
 static void setup(void)
 {
     memset(rom, 0, sizeof rom);
     memcpy(rom + 0x100, "SEGA MEGA DRIVE ", 16);
     rom[0x004 + 2] = 0x02;                              /* reset PC $200 */
-    nmd_config cfg = { .video = NMD_VIDEO_NTSC };
+    nmd_config cfg = { .video = NMD_VIDEO_NTSC, .width = setup_width };
     if (!nmd_init(&cfg, &game, rom, sizeof rom)) { fprintf(stderr, "init failed\n"); exit(2); }
     vram = nmd_vram(); reg = nmd_vdp_regs(); cram = nmd_cram(); vsram = nmd_vsram();
     reg[1] = 0x44;                                      /* display on, mode 5, 224 lines */
@@ -66,7 +68,46 @@ static uint32_t pixel(int x, int y)
 {
     int w, h;
     const uint32_t *fb = nmd_framebuffer(&w, &h);
-    return fb[y * 320 + x];
+    return fb[y * NMD_FB_STRIDE + x];
+}
+
+/* A wide picture (nmd_config.width, a mod): more of the plane; sprites past X 383. */
+static void test_wide(void)
+{
+    setup_width = 400;
+    setup();
+    put16(0xE000 + 41 * 2, 0x0002);                      /* plane B (41,0): view x 328-335, picture x 368-375 */
+    put16(0xE000 + 63 * 2, 0x0002);                      /* plane B (63,0): view x -8..-1, picture x 32-39 */
+    sprite(0, 128 + 40, 0, 1, 0x2003, 128 + 340);       /* view x 340: picture x 380 */
+    sprite(1, 128 + 50, 0, 2, 0x2003, 128 - 30);        /* view x -30: picture x 10 */
+    sprite(2, 128 + 60, 0, 0, 0x2003, 128 + 72);        /* an ordinary one: picture x 112 */
+    nmd_run_frames(1);
+    int w, h;
+    nmd_framebuffer(&w, &h);
+    CHECK(w == 400 && h == 224, "wide: %dx%d", w, h);
+    CHECK(pixel(368, 0) == GREEN && pixel(367, 0) == BLUE && pixel(376, 0) == BLUE, "wide: plane right of the view");
+    CHECK(pixel(32, 0) == GREEN && pixel(31, 0) == BLUE && pixel(40, 0) == BLUE, "wide: plane left of the view (wrapping): %08X %08X %08X", pixel(31, 0), pixel(32, 0), pixel(40, 0));
+    CHECK(pixel(380, 40) == WHITE && pixel(387, 40) == WHITE && pixel(379, 40) == BLUE, "wide: sprite right of the view");
+    CHECK(pixel(10, 50) == WHITE && pixel(9, 50) == BLUE, "wide: sprite left of the view");
+    CHECK(pixel(112, 60) == WHITE && pixel(72, 60) == BLUE, "wide: ordinary sprite, shifted with the view");
+
+    /* The ends blanked: plane A on line 8 at picture x 32-39, 40-47 (the view's first
+     * cell) and 368-375. */
+    put16(0xC000 + (64 + 63) * 2, 0x2003);
+    put16(0xC000 + (64 + 0) * 2, 0x2003);
+    put16(0xC000 + (64 + 41) * 2, 0x2003);
+    nmd_run_frames(1);
+    CHECK(pixel(32, 8) == WHITE && pixel(40, 8) == WHITE && pixel(368, 8) == WHITE, "wide: plane A at the ends");
+    nmd_wide_blank(36, 8);
+    nmd_run_frames(1);
+    CHECK(pixel(32, 8) == 0xFF000000u && pixel(0, 100) == 0xFF000000u && pixel(36, 8) == WHITE &&
+          pixel(368, 8) == WHITE && pixel(392, 100) == 0xFF000000u && pixel(391, 100) == BLUE, "wide: the ends blanked");
+    nmd_wide_blank(100, 100);                           /* clamped to the sides: 40 */
+    nmd_run_frames(1);
+    CHECK(pixel(39, 8) == 0xFF000000u && pixel(40, 8) == WHITE && pixel(368, 8) == 0xFF000000u &&
+          pixel(359, 100) == BLUE, "wide: blanked up to the view only");
+    nmd_wide_blank(0, 0);
+    setup_width = 0;
 }
 
 int main(void)
@@ -126,6 +167,7 @@ int main(void)
     nmd_run_frames(1);
     CHECK(pixel(16, 0) == BLUE && pixel(100, 100) == BLUE, "display off: backdrop");
 
+    test_wide();
     nmd_shutdown();
     if (failures) { fprintf(stderr, "%d failure(s)\n", failures); return 1; }
     printf("test_render: ok\n");

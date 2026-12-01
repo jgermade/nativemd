@@ -97,6 +97,10 @@ int nmd_state_compare(const nmd_state_image *e, const nmd_state_image *a, const 
         value(&c, "psg.last", e->psg_last, a->psg_last);
         bytes(&c, "YMADDR", e->ym_addr, a->ym_addr, 2, 0, NULL);
         bytes(&c, "YMREG", &e->ym_reg[0][0], &a->ym_reg[0][0], sizeof e->ym_reg, 0, NULL);
+        for (int i = 0; i < 3; i++) value(&c, "psg.tone", e->psg_tone[i], a->psg_tone[i]);
+        bytes(&c, "PSGVOL", e->psg_vol, a->psg_vol, 4, 0, NULL);
+        value(&c, "psg.noise", e->psg_noise, a->psg_noise);
+        value(&c, "psg.latch", e->psg_latch, a->psg_latch);
     }
     return c.diffs;
 }

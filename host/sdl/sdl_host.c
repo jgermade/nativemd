@@ -11,6 +11,24 @@
  * waits excluded) show in the title; with Caps Lock on, a HUD drawn at the window's
  * resolution (Inter, antialiased: hud_text.c) shows them with the region and
  * rate, VSync, the display's refresh, pause / fast forward. The capacity is printed at exit.
+ *
+ * Frame delay (VSync pacing only; F toggles, NMD_FRAME_DELAY=0 starts with it off): see
+ * frame_delay(). The HUD's Delay row shows the wait and the refreshes missed. V and F act
+ * only with the HUD on (Caps Lock), which then shows them, with their state, at the bottom.
+ *
+ * Sound: the engine's samples (48 kHz stereo) go to an SDL audio queue (the device's own
+ * buffer: 256 samples, ~5 ms). The engine makes a frame's sound at once (16.7 ms), so the
+ * queue must hold that and a margin: it aims at 20 ms to start with (NMD_AUDIO_MS in the
+ * environment sets another start) and at 5 ms more each time it runs dry (up to 60): each
+ * machine settles at the lowest depth it keeps without gaps. The video pacing and the
+ * sound card's clock differ slightly, so each frame's samples are stretched or squeezed by
+ * up to 0.5 % (linear) toward that depth, which no one hears; a queue that ran dry is
+ * refilled with that much silence, and one far too deep (after a hitch) skips a frame's
+ * samples. Nothing is queued while paused or fast-forwarding; M mutes. The HUD shows the
+ * queue's depth now, its lowest over the last half second (the margin before a gap) and the
+ * depth aimed at, and the gaps so far (dry: the queue ran out, a cut in the sound;
+ * dropped: a frame's samples skipped); the window title counts them, and they are printed
+ * at exit.
  */
 #include <math.h>
 #include <stdio.h>
@@ -43,12 +61,40 @@ struct nmd_sdl {
     uint64_t            frames_total;
     double              capacity;    /* frames per second the machine could run */
     hud_font           *font;        /* the HUD's text at its current size */
+    SDL_AudioDeviceID   audio;       /* 0: no sound */
+    unsigned            audio_rate;
+    bool                muted;
+    int16_t            *abuf;        /* a frame's samples after rate control */
+    size_t              abuf_cap;
+    bool                audio_live;  /* queueing since the last start (dry = a real gap) */
+    unsigned            audio_dry, audio_dropped;
+    double              audio_ms, audio_min_ms, audio_min_shown;   /* queue depth */
+    double              audio_target_s;  /* depth aimed at: starts low, +5 ms at each gap */
+    unsigned            audio_device_samples;
+    /* Frame delay (VSync pacing): wait after each refresh, then sample the pad and compute. */
+    bool                fd_on;
+    double              fd_margin_ms;        /* safety before the next refresh; grows on a miss */
+    double              fd_delay_ms;         /* the last wait */
+    double              fd_cost_ms[60];      /* engine work + upload per frame, recent */
+    unsigned            fd_cost_i, fd_misses, fd_good;
+    uint64_t            fd_vblank;           /* when the last present returned */
+    uint64_t            fd_upload;           /* this frame's texture upload (counter ticks) */
 };
+
+#define AUDIO_RATE     48000
+#define AUDIO_DEPTH_S  0.02          /* queue depth aimed at, to start with (NMD_AUDIO_MS) */
+#define AUDIO_DEPTH_STEP_S 0.005     /* added at each gap (the queue ran dry) */
+#define AUDIO_DEPTH_MAX_S  0.06
+#define AUDIO_DEVICE_SAMPLES 256     /* the device's buffer (~5 ms at 48 kHz) */
+#define AUDIO_MAX_ADJ  0.005         /* most a frame's samples are stretched or squeezed */
+
+/* The HUD is on while Caps Lock is; V and F (VSync, frame delay) act only then. */
+static bool hud_on(void) { return (SDL_GetModState() & KMOD_CAPS) != 0; }
 
 /* ---- The HUD (Caps Lock on): Inter text drawn at the window's resolution over the picture -- */
 static void draw_hud(nmd_sdl *s)
 {
-    char rows[7][2][40];
+    char rows[10][2][40];
     int n = 0;
     double rate = 1.0 / s->frame_s;
 #define ROW(label, ...) do { snprintf(rows[n][0], 40, "%s", label); snprintf(rows[n][1], 40, __VA_ARGS__); n++; } while (0)
@@ -57,13 +103,24 @@ static void draw_hud(nmd_sdl *s)
     ROW("Region", "%s, %s Hz", s->region, rate < 55 ? "50" : "60");
     ROW("VSync", "%s", !s->vsync ? "off" : s->vsync_paces ? "on" : "on (clock paces)");
     ROW("Display", "%d Hz", s->display_hz);
+    if (!s->vsync_paces) ROW("Delay", "%s", s->fd_on ? "on, idle (needs VSync pacing)" : "off");
+    else if (s->fd_on) ROW("Delay", "%.1f ms, %u missed", s->fd_delay_ms, s->fd_misses);
+    else ROW("Delay", "off, %u missed", s->fd_misses);
+    if (s->audio && !s->muted) {
+        if (s->audio_min_shown < 1e8)
+            ROW("Audio", "%.0f ms (min %.0f) / %.0f", s->audio_ms, s->audio_min_shown, s->audio_target_s * 1000);
+        else ROW("Audio", "%.0f ms / %.0f", s->audio_ms, s->audio_target_s * 1000);
+        ROW("Gaps", "%u dry, %u dropped", s->audio_dry, s->audio_dropped);
+    } else ROW("Audio", "%s", s->audio ? "muted" : "none");
     ROW("", "%s", s->paused ? "Paused" : s->fast_forward ? "Fast forward" : "");   /* always a row */
 #undef ROW
     /* A fixed size: the widest text each column can show (so the panel does not change
      * size with its content). */
     static const char *const label_widest[] = { "Display", "Region", "VSync" };
     static const char *const value_widest[] = { "000.0 / 00.00", "0000 fps (00.0x)", "Europe, 00 Hz",
-                                                "on (clock paces)", "000 Hz", "Fast forward" };
+                                                "on (clock paces)", "000 Hz", "Fast forward",
+                                                "000 ms (min 000) / 00", "000 dry, 000 dropped",
+                                                "00.0 ms, 000 missed", "on, idle (needs VSync pacing)" };
 
     SDL_Renderer *r = s->renderer;
     SDL_RenderSetLogicalSize(r, 0, 0);                  /* window pixels from here */
@@ -98,10 +155,29 @@ static void draw_hud(nmd_sdl *s)
             else SDL_SetRenderDrawColor(r, 245, 245, 250, 255);
             hud_text_draw(r, s->font, panel.x + pad + lw + gap, y, rows[i][1]);
         }
+        /* The legend, at the bottom: the keys that act only with the HUD on, and their state. */
+        char legend[2][64];
+        snprintf(legend[0], sizeof legend[0], "V  VSync: %s", s->vsync ? "on" : "off");
+        snprintf(legend[1], sizeof legend[1], "F  Frame delay: %s", !s->fd_on ? "off" :
+                 s->vsync_paces ? "on" : "on, idle (needs VSync pacing)");
+        float sep = (float)px * 1.6f, tw = 0;
+        for (int i = 0; i < 2; i++) tw += hud_text_width(s->font, legend[i]);
+        tw += sep;
+        SDL_FRect bar = { ((float)ow - tw) / 2 - pad, (float)oh - lh - 3 * pad, tw + 2 * pad, lh + pad };
+        SDL_SetRenderDrawColor(r, 10, 12, 20, 180);
+        SDL_RenderFillRectF(r, &bar);
+        float x = bar.x + pad;
+        for (int i = 0; i < 2; i++) {
+            SDL_SetRenderDrawColor(r, 255, 230, 90, 255);                  /* the key */
+            hud_text_draw(r, s->font, x, bar.y + pad * 0.5f, legend[i][0] == 'V' ? "V" : "F");
+            SDL_SetRenderDrawColor(r, 245, 245, 250, 255);
+            hud_text_draw(r, s->font, x + hud_text_width(s->font, "V  "), bar.y + pad * 0.5f, legend[i] + 3);
+            x += hud_text_width(s->font, legend[i]) + sep;
+        }
         SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE);
     }
     SDL_SetRenderDrawColor(r, 0, 0, 0, 255);
-    SDL_RenderSetLogicalSize(r, 320, s->tex_h);
+    SDL_RenderSetLogicalSize(r, s->tex_w > 320 ? s->tex_w : 320, s->tex_h);
 }
 
 static void measure_fps(nmd_sdl *s)
@@ -115,9 +191,13 @@ static void measure_fps(nmd_sdl *s)
         s->fps_t0 = now;
         s->fps_frames = 0;
         s->work = 0;
-        char t[160];
-        snprintf(t, sizeof t, "%s - %.1f fps (max %.0f)%s", s->title, s->fps, s->capacity,
-                 s->vsync ? " vsync" : "");
+        s->audio_min_shown = s->audio_min_ms;           /* the queue's lowest over that time */
+        s->audio_min_ms = 1e9;
+        char t[200], gaps[48] = "";
+        if (s->audio_dry || s->audio_dropped)
+            snprintf(gaps, sizeof gaps, ", audio gaps %u", s->audio_dry + s->audio_dropped);
+        snprintf(t, sizeof t, "%s - %.1f fps (max %.0f)%s%s", s->title, s->fps, s->capacity,
+                 s->vsync ? " vsync" : "", gaps);
         SDL_SetWindowTitle(s->window, t);
     }
 }
@@ -164,7 +244,12 @@ static void handle_events(nmd_sdl *s)
                      (e.key.keysym.mod & (KMOD_ALT | KMOD_GUI)))
                 toggle_fullscreen(s);                   /* Alt+Enter (Cmd+Enter on macOS) */
             else if (e.key.keysym.sym == SDLK_p) s->paused = !s->paused;
-            else if (e.key.keysym.sym == SDLK_v) { s->vsync = !s->vsync; update_vsync(s); }
+            else if (e.key.keysym.sym == SDLK_f && hud_on()) s->fd_on = !s->fd_on;   /* frame delay */
+            else if (e.key.keysym.sym == SDLK_m) {
+                s->muted = !s->muted;
+                if (s->audio && s->muted) SDL_ClearQueuedAudio(s->audio);
+            }
+            else if (e.key.keysym.sym == SDLK_v && hud_on()) { s->vsync = !s->vsync; update_vsync(s); }
             break;
         case SDL_CONTROLLERDEVICEADDED: open_first_pad(s); break;
         case SDL_CONTROLLERDEVICEREMOVED:
@@ -186,13 +271,16 @@ static void draw(nmd_sdl *s, const uint32_t *argb, int width, int height)
                                        SDL_TEXTUREACCESS_STREAMING, width, height);
         s->tex_w = width;
         s->tex_h = height;
-        SDL_RenderSetLogicalSize(s->renderer, 320, height);   /* 4:3 either way: H32 stretched */
+        SDL_RenderSetLogicalSize(s->renderer, width > 320 ? width : 320, height);   /* H32 stretched to 320 */
     }
-    SDL_UpdateTexture(s->texture, NULL, argb, 320 * (int)sizeof *argb);
+    uint64_t t0 = SDL_GetPerformanceCounter();
+    SDL_UpdateTexture(s->texture, NULL, argb, NMD_FB_STRIDE * (int)sizeof *argb);
     SDL_RenderClear(s->renderer);
-    SDL_Rect src = { 0, 0, width, height }, dst = { 0, 0, 320, height };
+    int lw = width > 320 ? width : 320;
+    SDL_Rect src = { 0, 0, width, height }, dst = { 0, 0, lw, height };
     SDL_RenderCopy(s->renderer, s->texture, &src, &dst);
-    if (SDL_GetModState() & KMOD_CAPS) draw_hud(s);     /* Caps Lock on: the HUD */
+    if (hud_on()) draw_hud(s);                          /* Caps Lock on: the HUD */
+    s->fd_upload = SDL_GetPerformanceCounter() - t0;
     SDL_RenderPresent(s->renderer);
 }
 
@@ -204,6 +292,7 @@ static void present(void *user, uint64_t frame, const uint32_t *argb, int width,
     nmd_sdl *s = user;
     uint64_t now = SDL_GetPerformanceCounter();
     if (s->resumed) {                                   /* the engine's work for this frame */
+        s->fd_cost_ms[s->fd_cost_i++ % 60] = (double)(now - s->resumed) * 1000.0 / (double)SDL_GetPerformanceFrequency();
         s->work += now - s->resumed;
         s->work_total += now - s->resumed;
         s->frames_total++;
@@ -211,6 +300,46 @@ static void present(void *user, uint64_t frame, const uint32_t *argb, int width,
     measure_fps(s);
     pace(s, argb, width, height);
     s->resumed = SDL_GetPerformanceCounter();
+}
+
+/*
+ * Frame delay, with VSync pacing: the present just returned at a refresh. Waiting here
+ * for most of the refresh period, then reading the pad and computing the next frame
+ * (~1 ms) just before the next refresh, shows a press up to a period sooner. The wait is
+ * the period less the costliest frame of the last 60 (engine work and upload, x1.5) and a
+ * margin; a refresh missed (a frame shown twice) adds 1 ms to the margin, 10 s without one
+ * takes 0.5 ms off (down to 2 ms).
+ */
+static void frame_delay(nmd_sdl *s, uint64_t now)
+{
+    uint64_t freq = SDL_GetPerformanceFrequency();
+    double period_ms = s->display_hz > 0 ? 1000.0 / s->display_hz : s->frame_s * 1000.0;
+    if (s->fd_vblank) {
+        double since = (double)(now - s->fd_vblank) * 1000.0 / (double)freq;
+        if (since > period_ms * 1.5) {                  /* missed a refresh */
+            s->fd_misses++;
+            s->fd_good = 0;
+            if (s->fd_margin_ms < period_ms - 2) s->fd_margin_ms += 1.0;
+        } else if (++s->fd_good >= 600 && s->fd_margin_ms > 2.0) {
+            s->fd_good = 0;
+            s->fd_margin_ms -= 0.5;
+        }
+    }
+    s->fd_vblank = now;
+    s->fd_delay_ms = 0;
+    if (!s->fd_on) return;
+    double cost = 0;
+    for (int i = 0; i < 60; i++) if (s->fd_cost_ms[i] > cost) cost = s->fd_cost_ms[i];
+    cost = cost * 1.5 + (double)s->fd_upload * 1000.0 / (double)freq;
+    double wait = period_ms - cost - s->fd_margin_ms;
+    if (wait < 1.0) return;
+    s->fd_delay_ms = wait;
+    uint64_t until = now + (uint64_t)(wait / 1000.0 * (double)freq);
+    while ((now = SDL_GetPerformanceCounter()) < until) {
+        uint64_t left_ms = (until - now) * 1000 / freq;
+        if (left_ms > 2) SDL_Delay((uint32_t)(left_ms - 1));
+    }
+    handle_events(s);                                   /* the pad as it is now */
 }
 
 /* Show the frame, handle events and pause, then wait for the frame's time slot. */
@@ -232,13 +361,90 @@ static void pace(nmd_sdl *s, const uint32_t *argb, int width, int height)
         SDL_RenderSetVSync(s->renderer, s->vsync && !ff ? 1 : 0);
     }
     if (ff) { s->next = now; return; }
-    if (s->vsync_paces) { s->next = 0; return; }        /* SDL_RenderPresent waited for it */
+    if (s->vsync_paces) {                               /* SDL_RenderPresent waited for it */
+        s->next = 0;
+        frame_delay(s, now);
+        return;
+    }
     if (s->next == 0 || now > s->next + 4 * step) s->next = now;   /* late: resynchronise */
     s->next += step;
     while ((now = SDL_GetPerformanceCounter()) < s->next) {
         uint64_t left_ms = (s->next - now) * 1000 / freq;
         if (left_ms > 2) SDL_Delay((uint32_t)(left_ms - 1));
     }
+}
+
+static void push_audio(void *user, const int16_t *in, size_t frames)
+{
+    nmd_sdl *s = user;
+    if (!s->audio || s->fast_forward || s->paused || s->muted || frames == 0) {
+        s->audio_live = false;                          /* the next start is not a gap */
+        return;
+    }
+    double depth = s->audio_rate * s->audio_target_s;
+    double queued = SDL_GetQueuedAudioSize(s->audio) / 4.0;
+    s->audio_ms = queued * 1000.0 / s->audio_rate;
+    if (s->audio_ms < s->audio_min_ms) s->audio_min_ms = s->audio_ms;
+    if (queued > 3 * depth && s->audio_live) {          /* too deep: skip this frame's samples */
+        s->audio_dropped++;
+        return;
+    }
+    if (queued == 0) {                                  /* ran dry (or starting): that much silence */
+        if (s->audio_live) {
+            s->audio_dry++;
+            if (s->audio_target_s + AUDIO_DEPTH_STEP_S <= AUDIO_DEPTH_MAX_S + 1e-9) {
+                s->audio_target_s += AUDIO_DEPTH_STEP_S;            /* this machine needs more */
+                depth = s->audio_rate * s->audio_target_s;
+            }
+        }
+        s->audio_live = true;
+        size_t n = (size_t)depth;
+        int16_t *z = calloc(n * 2, sizeof *z);
+        if (z) { SDL_QueueAudio(s->audio, z, (uint32_t)(n * 4)); free(z); }
+        queued = (double)n;
+    }
+    double adj = (depth - queued) / depth * AUDIO_MAX_ADJ;
+    if (adj > AUDIO_MAX_ADJ) adj = AUDIO_MAX_ADJ;
+    if (adj < -AUDIO_MAX_ADJ) adj = -AUDIO_MAX_ADJ;
+    size_t out = (size_t)lround((double)frames * (1.0 + adj));
+    if (out < 1) out = 1;
+    if (out > s->abuf_cap) {
+        int16_t *b = realloc(s->abuf, out * 2 * sizeof *b);
+        if (!b) return;
+        s->abuf = b;
+        s->abuf_cap = out;
+    }
+    for (size_t i = 0; i < out; i++) {                 /* linear, end to end */
+        double pos = out > 1 ? (double)i * (double)(frames - 1) / (double)(out - 1) : 0;
+        size_t j = (size_t)pos;
+        double f = pos - (double)j;
+        size_t k = j + 1 < frames ? j + 1 : j;
+        for (int c = 0; c < 2; c++)
+            s->abuf[i * 2 + c] = (int16_t)lround(in[j * 2 + c] * (1 - f) + in[k * 2 + c] * f);
+    }
+    SDL_QueueAudio(s->audio, s->abuf, (uint32_t)(out * 4));
+}
+
+static void open_audio(nmd_sdl *s)
+{
+    if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) {
+        fprintf(stderr, "nativemd: no sound (SDL audio: %s)\n", SDL_GetError());
+        return;
+    }
+    SDL_AudioSpec want = { .freq = AUDIO_RATE, .format = AUDIO_S16SYS, .channels = 2,
+                           .samples = AUDIO_DEVICE_SAMPLES }, have;
+    s->audio = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
+    if (!s->audio) {
+        fprintf(stderr, "nativemd: no sound (%s)\n", SDL_GetError());
+        return;
+    }
+    s->audio_rate = (unsigned)have.freq;
+    s->audio_device_samples = have.samples;
+    s->audio_min_ms = s->audio_min_shown = 1e9;
+    s->audio_target_s = AUDIO_DEPTH_S;
+    const char *ms = getenv("NMD_AUDIO_MS");                /* a starting depth of one's own */
+    if (ms && atoi(ms) >= 5 && atoi(ms) <= 200) s->audio_target_s = atoi(ms) / 1000.0;
+    SDL_PauseAudioDevice(s->audio, 0);
 }
 
 static uint16_t poll_pad(void *user, int port, uint64_t frame)
@@ -325,16 +531,30 @@ nmd_sdl *nmd_sdl_open(const char *title, const char *region, int scale, bool ful
     update_vsync(s);
     if (fullscreen) toggle_fullscreen(s);
     open_first_pad(s);
+    open_audio(s);
+    s->fd_margin_ms = 2.0;
+    const char *fd = getenv("NMD_FRAME_DELAY");
+    s->fd_on = !(fd && !strcmp(fd, "0"));
     return s;
 }
 
 nmd_host nmd_sdl_host(nmd_sdl *s)
 {
-    nmd_host h = { .user = s, .time_us = time_us, .present_frame = present, .poll_pad = poll_pad };
+    nmd_host h = { .user = s, .time_us = time_us, .present_frame = present, .poll_pad = poll_pad,
+                   .push_audio = push_audio, .audio_rate = s->audio ? s->audio_rate : AUDIO_RATE };
     return h;
 }
 
 bool nmd_sdl_quit_requested(const nmd_sdl *s) { return s->quit; }
+
+void nmd_sdl_set_width(nmd_sdl *s, int width)
+{
+    if (width <= 320 || s->fullscreen) return;
+    int w, h;
+    SDL_GetWindowSize(s->window, &w, &h);
+    SDL_SetWindowSize(s->window, w * width / 320, h);
+    SDL_SetWindowPosition(s->window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+}
 
 void nmd_sdl_close(nmd_sdl *s)
 {
@@ -344,7 +564,16 @@ void nmd_sdl_close(nmd_sdl *s)
                 (unsigned long long)s->frames_total,
                 (double)s->frames_total * (double)SDL_GetPerformanceFrequency() / (double)s->work_total,
                 (double)s->frames_total * (double)SDL_GetPerformanceFrequency() / (double)s->work_total * s->frame_s);
+    if (s->vsync_paces)
+        fprintf(stderr, "nativemd: frame delay %s; %u refresh(es) missed, margin %.1f ms\n",
+                s->fd_on ? "on" : "off", s->fd_misses, s->fd_margin_ms);
+    if (s->audio)
+        fprintf(stderr, "nativemd: audio: %u gap(s) (queue ran dry), %u drop(s) (too deep); "
+                        "queue aimed at %.0f ms at the end, device buffer %u samples at %u Hz\n",
+                s->audio_dry, s->audio_dropped, s->audio_target_s * 1000, s->audio_device_samples, s->audio_rate);
     if (s->pad) SDL_GameControllerClose(s->pad);
+    if (s->audio) SDL_CloseAudioDevice(s->audio);
+    free(s->abuf);
     hud_font_free(s->font);
     if (s->texture) SDL_DestroyTexture(s->texture);
     if (s->renderer) SDL_DestroyRenderer(s->renderer);

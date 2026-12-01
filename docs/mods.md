@@ -1,0 +1,114 @@
+# Mod layer (design, 2026-12-01)
+
+Options that change what a game does or shows, applied over the verified C without
+weakening the verification. Draft; the first one to build is widescreen.
+
+## Principles
+
+1. **The verified path is the default and stays bit-exact.** Every mod is off unless asked
+   for. With every mod off, the game's C behaves exactly as now: check.sh (suites, hybrid
+   with / without C, native runs, sound) runs with mods off and must keep passing unchanged.
+2. **A mod is a named switch read at a few marked places.** Game C reads
+   `mod_on(MOD_x)` (client) or the engine reads `nmd_config.mods` (engine-level ones) at
+   hook points. With the switch off, the hook takes the original path: the original code is
+   not edited into another shape, the alternative is added beside it. Hooks are marked
+   (`/* MOD(widescreen) */`), so they can be listed and reviewed.
+3. **Mods-off cost is nil.** A hook is a branch on a flag; no state changes, no extra bus
+   access, no different trace when off. The check proves it: traces with mods off equal the
+   verified ones.
+4. **Mods-on is checked for robustness, not equality.** There is no original to compare
+   with. Each mod gets native runs with the mod on through the places it touches (no fatal
+   error, no unmapped access, deterministic: two runs give identical traces), and
+   screenshots for a person to look at.
+5. **Engine mods are game-agnostic; game mods live with the game.** The engine offers
+   capabilities (a wider picture, more sprites per line, art overrides); the game decides
+   how to use them (camera, object ranges, HUD).
+6. **Selected at start, shown in the HUD.** `--mod NAME[,NAME...]` (and a `mods.txt` next to
+   the ROM, later); the HUD lists the active mods. No mod changes save data's meaning.
+
+## Engine-level capabilities
+
+| Capability | What the engine does | Off |
+|---|---|---|
+| Wide picture | `nmd_config.width` > 320 (336-424, multiple of 16): the 320-pixel view in the middle, (width - 320) / 2 more on each side: planes scrolled as the view (H40 planes are 512 px wide: no repeat up to 496), sprites where their 9-bit X reaches (X 128 - side .. 447 + side: up to 52 px a side at 424, with X = 0 still the mask), the window plane in the view only; the host's window for the new aspect | 320 / 256 from the VDP's H40 / H32 |
+| Sprite limits | per-line sprite and dot limits raised (no flicker) | the VDP's 20 / 320 (H40) |
+| Ends blanked | `nmd_wide_blank(left, right)`: the wide picture's first / last pixels black (past a level's ends) | 0, 0 |
+| Art overrides | tiles / palettes replaced at DMA / VRAM-write time from files keyed by source address (ROM offset) | none |
+| Input read early | (game mod below; the engine needs nothing) | |
+
+The wide picture changes nothing in VRAM, VDP registers or timing: only the renderer reads
+more of the planes than the VDP would. A game that never asks for more width is unaffected.
+
+Centred, not extended to the right (decided 2026-12-01, after a first version that extended
+to the right): the game's camera, level limits and collision need no change at all (the
+player stays centred), and sprites need no wrap-around trick (to the right only, X past 383
+would not fit 9 bits). What the game must do for it is draw the planes and keep / show
+objects over the wider view.
+
+## Game-level mods (Sonic 1)
+
+| Mod | Hooks (where in the client) | Notes |
+|---|---|---|
+| `widescreen` | tile streaming: LoadTilesAsYouMove / DrawChunks draw the columns of the wider view (camera - side - 16 .. camera + 320 + side + 16); objects: ObjPosLoad's load window and `out_of_range` widened by the side, BuildSprites' X culling (the side on each edge); the HUD moved left by the side (its sprites are screen-fixed); screens drawn for 320 (title, special stage, ending, continue, level select): left as they are (the sides show what the planes hold) or blanked | no camera change; ~70 places mention 320 / 160 / the culling window (23 files): each reviewed, few need a hook |
+| `fixbugs` | the disassembly's `FixBugs` branches, one switch each or grouped (sound, collision, debug mode, art) | the C already notes every FixBugs = 0 choice |
+| `input-early` | ReadJoypads also at the start of the main loop's frame (before the game's logic): one frame less input lag | demos read recorded input: off in demo mode |
+| `art` | replacement art / palettes through the engine's overrides | |
+
+## Checks
+
+- check.sh unchanged (mods off): the guarantee that the verified path is untouched.
+- `scripts/mods.sh` (new): per mod, native runs through the places it touches (every zone,
+  the special stage, menus) with the mod on; no fatal error; two runs identical; screenshots
+  at fixed frames into `work/s1/mods/` for review.
+- The list of hooks (`grep MOD(`) is part of the review of a mod.
+
+## Widescreen first: steps
+
+1. Engine (done 2026-12-01): `nmd_config.width`, centred; renderer, framebuffer stride,
+   host window, `--width` on play and hybrid runs; `test_render`'s wide case.
+2. Client (first version done 2026-12-01): `--width` > 320 turns `widescreen` on
+   (`mods.c`); tile streaming over the wide view (draw.c: strips and rows widened, the
+   level-start rows begin the side to the left; whole 512-pixel rows untouched, they
+   already cover the plane); BuildSprites' culling widened; the HUD to the wide left edge;
+   screen-coordinate objects (title cards, menus) kept to the 320 view as the VDP kept
+   them. Object load / delete windows needed nothing (they reach 128 / 192 pixels past
+   the view already).
+3. Every zone, the special stage and the screens drawn for 320: `scripts/mods.sh` (the
+   client's) runs the title and demos, GHZ, every act through the level select and the
+   special stage at 400 px: all finish, all deterministic; screenshots reviewed. Menus and
+   the special stage keep their 320 picture in the middle (the sides show the planes).
+4. The level's ends (done 2026-12-01): the camera stops at the level's limits, so there
+   the sides show past the level, where neither plane holds anything meant to be seen (the
+   background's layout has nothing left of X 0 either). The engine's `nmd_wide_blank(left,
+   right)` blacks out that part of each side (clamped to the side, never the 320 view, not
+   machine state); the client sets it at every VBlank from the camera and the level's widest
+   limits (a boss arena that closes the limits keeps its sides), and moves the HUD to the
+   left edge of what is shown. Tile strips no longer read left of the layout's X 0.
+5. The special stage's sides (done 2026-12-01): SS_ShowLayout's culling widened by the
+   side. Its block matrix (16 x 16 blocks of 24 px, around the centre) reaches 192 px each
+   way, so at 424 px the outermost 20 px can miss a block; the matrix is RAM layout, left as
+   is. The results screen and the other screens drawn for 320 keep their picture in the
+   middle.
+6. The HUD option (done 2026-12-01): `--mod wide-hud=view` keeps the HUD where the console
+   had it (default `edge`: the left edge of what is shown). Play and hybrid runs accept
+   `--mod NAME[=VALUE]` and leave it to the game.
+7. Next: `fixbugs` (below).
+
+## fixbugs: the disassembly's own fixes, checked against its own build
+
+`--mod fixbugs` turns on, in the C, every branch the disassembly (s1disasm) keeps behind
+`FixBugs = 1`: ~320 places in the game, its objects, the sound driver and a few data
+tables (the C reads the original ROM: a data fix is a hook on what the C reads). Each hook
+is the FixBugs code next to the original, `MOD(fixbugs)`; `FIX(fixed, original)` for a
+value.
+
+Unlike widescreen, this mod has an original to compare with: the disassembly built with
+FixBugs = 1 (the client's build_rom.sh builds it as `s1fix.bin`). The client's
+`scripts/fixbugs.sh` runs that ROM as original code (`--no-c`) and the C with
+`--mod fixbugs` on the original ROM (`--native`) with the same input, and compares the
+pictures frame by frame, and the sound (byte for byte: the engine makes the same samples
+from the same writes). Runs from the title (its demos) and the level select (every act,
+the special stage): states captured on the original ROM hold its addresses, so none start
+from a state. The disassembly's fixes are reproduced as they are, oddities included (e.g.
+Pow_Delete's `bmi .return`, ChkPartiallyVisible comparing d1 with 224).
+Unused objects (the unused switch $1D, the sideways stomper $45) have none of the hooks.

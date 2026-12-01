@@ -34,16 +34,19 @@ flowchart LR
 6. **Incremental migration**: routines without C still run on the oracle, so the hybrid
    game always works. A routine joins the C build only with its suite green. Start with
    leaf routines.
-7. **Z80 / audio**: compare the ordered writes to the YM2612 and PSG.
+7. **Z80 / audio**: compare the ordered writes to the YM2612 and PSG (traces); the sound
+   itself with the reference emulators ("Sound checks").
 8. **Whole game**: scripted input, per-frame dumps of VRAM/CRAM/VSRAM/RAM and image hashes.
 
-## State files (`.nmds`, version 2)
+## State files (`.nmds`, version 3)
 
 Big-endian. The layout is documented at the top of `src/state.c`. Besides CPU registers,
 RAM, VRAM, CRAM, VSRAM, VDP registers and Z80 RAM (version 1), version 2 stores the
 latches a routine can depend on: VDP command/address/pending flags/HINT counter, I/O
 data and control registers and pad state, Z80 bus request/reset/bank, YM2612 address and
-registers, last PSG write. Version-1 files still load (latches at reset values).
+registers, last PSG write; version 3 the PSG's registers. Older files still load (latches
+at reset values, the PSG silent). Applying a state rebuilds the YM2612 and the PSG from
+the registers (envelope phases and counters are not state) and restarts the Z80 program.
 
 In C: `nmd_state_capture` / `nmd_state_apply` (machine ↔ `nmd_state_image`),
 `nmd_state_write` / `nmd_state_read` (image ↔ file), `nmd_state_save` / `nmd_state_load`.
@@ -195,7 +198,7 @@ gets through shows that every routine it reached has C.
 (`host/sdl`, SDL2): a window with the renderer's picture, keyboard and game controllers as
 pad 1, frames paced at 59.92 Hz or 49.70 Hz by `--region jp|us|eu` (Japan and America at
 60 Hz, Europe at 50 Hz; `us` by default; the region also sets the version register).
-VSync is on by default (`--no-vsync`, key V): with the display within 1.5 % of the game's
+VSync is on by default (`--no-vsync`, key V with the HUD on): with the display within 1.5 % of the game's
 rate it paces the game, otherwise the clock does and VSync only avoids tearing. The frame
 rate reached is in the window title, with the most the machine could run (emulation and
 drawing time per frame, waits excluded; also printed at exit). With Caps Lock on, a HUD
@@ -207,8 +210,94 @@ finds SDL2.
 routine table and idle loop (the Sonic 1 client's `s1-play`). Keys: arrows, A / S / D =
 A / B / C, Z / X / C = X / Y / Z (games see them once `io.c` has the 6-button protocol),
 Enter = Start, Alt+Enter (Cmd+Enter on macOS) = fullscreen, P = pause, Tab (held) = fast
-forward, Caps Lock = HUD, V = VSync, Esc = quit. No sound until the Z80 and sound chips
-exist (milestones 5-6).
+forward, Caps Lock = HUD, V = VSync and F = frame delay (both only with the HUD on, which
+shows them with their state at the bottom of the window), M = mute, Esc = quit.
+
+Frame delay (on by default; F, or `NMD_FRAME_DELAY=0` at start): with VSync pacing the game,
+the host waits after each refresh for most of the period, then reads the pad and computes
+the next frame (~1 ms) just before the next refresh, so a press shows up to a period
+sooner. The wait is the period less the costliest of the last 60 frames (x1.5) and a
+margin that grows by 1 ms at each missed refresh (a frame shown twice) and shrinks slowly
+without. The HUD shows the wait and the missed refreshes; they are printed at exit.
+
+Sound goes to an SDL audio queue (48 kHz; the device's buffer: 256 samples). The engine
+makes a frame's sound at once, so the queue holds that and a margin: it aims at 20 ms to
+start with (`NMD_AUDIO_MS` sets another start) and 5 ms more at each gap, up to 60, so each
+machine settles at the lowest depth it keeps; each frame's samples are stretched or squeezed by at most 0.5 % toward that depth,
+so the video pacing and the sound card's clock never drift apart audibly; a queue that ran
+dry restarts with that much silence, one far too deep skips a frame's samples. Nothing is
+queued while paused or fast-forwarding. The HUD (Caps Lock) shows the queue's depth (now
+and its lowest over the last half second) and the gaps so far (dry / dropped); the window
+title counts gaps, and they are printed at exit.
+
+Input latency: `--frame-hashes FILE` (nmd-hybrid) writes a hash of each frame's picture;
+two runs from one state, one with a press at frame F, give the first frame the press shows
+in (the Sonic 1 client's `scripts/input_latency.sh`). Sonic 1: 3 frames, at every phase
+(the pad is read in VBlank, Sonic moves in the next frame, his sprite reaches the VDP in the
+VBlank after: as on the console). In the desktop host the pad is sampled right after a frame
+is presented and the next frame is computed and drawn at once, so a press is on screen 2
+frames (33 ms) after it is sampled, plus on average half a frame before the sampling, plus
+VSync's and the display's own delay.
+
+Early display (`nmd_config.early_display`; the default of `nmd_play_main`, `--late-display`
+turns it off; `--early-display` on nmd-hybrid): each frame runs the game's code, then VBlank,
+then the active display, so the picture shows what the VBlank just sent to the VDP (the
+console shows it in the next scanout): 2 frames instead of 3 for Sonic 1 (17 ms less). The
+game's code and VINTs alternate exactly as in the contract's order: Sonic 1's RAM after
+10 000 frames of title and demos, and 3 000 in LZ (water: HINTs), is identical in both
+orders; each picture is the contract's next one, except where the game's code writes the VDP
+directly (LZ's animated art, 3.5 % of LZ's frames), which shows in the same frame as before.
+Verification keeps the contract's order (traces differ: the HINTs come after VINT).
+
+## Sound checks
+
+`--wav FILE` on `nmd-hybrid` (and a game's runner) and on `nmd-oracle` writes the sound as a
+16-bit stereo WAV file (48 kHz) through the null host. The oracle's full runs time the
+68000's writes by its cycles; the engine spaces them as the contract says. `refemu` writes a
+reference core's sound with `REFEMU_WAV=FILE` in the environment (MAGIC `-` skips the RAM
+check: `refemu CORE ROM FRAMES /dev/null -`).
+
+`tools/refemu/sndcmp.py` (Python with numpy) measures and compares WAV files: `levels`
+(RMS per window), `pitch`, `bands` (energy per octave band, two files), `compare` (aligns
+two files on their envelopes and gives the correlation of their log spectrograms; with a
+threshold, exit status 1 below it), `rom-check` (a test ROM's segments against reference
+machines, with thresholds; exit status 1 if one fails).
+
+`rom-check`'s checks, per segment (times are the same in every file):
+
+| Check | Passes when |
+|---|---|
+| `l` level | the RMS, relative to the machine's own level on a normalising segment (`--norm`: the machines' overall gains differ by 1.5x), is within the references' range widened by 15 % either way; where the references are silent, below 50 |
+| `p` pitch | the strongest frequency is within 0.1 Hz of every reference's |
+| `s` spectral shape | the energy in sixth-octave bands from 100 Hz to 8 kHz, overall level removed, is within 3 dB RMS of the nearest reference (or within the references' own distance, if larger: periodic noise aliases differently at each output rate) |
+| `e` envelope | the RMS every 10 ms correlates >= 0.95 with every reference's, aligned by up to 0.1 s |
+
+Thresholds were set from the references against each other and checked by mutation: a PSG
+1.7x too loud fails four level checks, a wrong noise tap fails the noise's shape (6 dB off),
+the 68000 and the Z80 sharing the YM2612's latch fails the full-run check below.
+
+What is compared (the client's check.sh runs both, ~10 s):
+
+- **Test ROM** (`test-roms/sound`, with the client's test ROMs; `test-roms/sound.sh`):
+  silence, an FM sine, a PSG tone, PSG white noise, a DAC square, an FM timbre (algorithm 4,
+  feedback), an FM envelope, a PSG chord at three attenuations, PSG periodic noise. On
+  2026-11-30 every check passes: pitch identical to 0.01 Hz, shapes within 0.3-0.5 dB of
+  Genesis Plus GX, envelope r 0.999-1.000, levels inside the cores' range.
+- **Full runs**: log spectrograms (20 ms hops, 128 bands up to 8 kHz) aligned on their
+  envelopes; the correlation of the aligned spectrograms. Sonic 1's title music (8 s):
+  0.87 against either core (threshold 0.82), which agree with each other at 0.945. Only
+  that stretch compares: the hardware's lag frames (outside the contract) put the title
+  screen ~3 s later and the attract demos at other times still. The oracle's full runs,
+  which keep the hardware's timing, stay aligned with the cores (offset 0.18 s) all along,
+  so the drift is the contract's timing, not the sound.
+- **Oracle full runs with the Z80** (`nmd_oracle_main(argc, argv, game)`: the original 68000
+  code, the game's Z80 program on the engine's coroutine; the Sonic 1 client's `s1-oracle`):
+  the 68000's writes at their cycle times, the DAC from the Z80, the same timing as the
+  hardware. Sonic 1's title, "SEGA" voice and four demos (46 s) correlate 0.935 with Genesis
+  Plus GX and 0.908 with BlastEm (threshold 0.88); the cores agree at 0.955; without the Z80,
+  0.79. This found the Z80 waiting, in the oracle, for the 68000's last YM2612 write of the
+  frame (in VBlank, ~85 % into the frame): the DAC held one value for 14 ms at a time
+  (strong sub-40 Hz content). The Z80 now stops only while the 68000 holds BUSREQ.
 
 ## Reference emulators
 
@@ -219,8 +308,8 @@ reference emulators:
 
 - `tools/refemu/fetch_cores.sh` fetches Genesis Plus GX and BlastEm (libretro cores, at
   pinned commits) into `work/refemu` and builds them with `refemu`, a minimal libretro
-  runner (ours): it runs a ROM for N frames with no input and dumps the 68000 RAM. No
-  emulator code is part of nativemd.
+  runner (ours): it runs a ROM for N frames with no input and dumps the 68000 RAM (and,
+  with `REFEMU_WAV`, its sound). No emulator code is part of nativemd.
 - `tools/refemu/run.sh TEST_ROMS_DIR` builds the test ROMs, runs each on `nmd-oracle` and
   on both cores, and compares the result blocks (`tools/refemu/results.py`): every check
   must give the contract's expected value on every machine.
@@ -264,4 +353,6 @@ single routine (`VInt`) gives the same trace from the same captured state.
 | Hybrid execution, both directions, idle loop | done |
 | Fuzzing captured states within valid ranges (`nmd-statefuzz`) | done |
 | Scripted input for captures in hybrid runs | to do |
-| Z80 in the oracle | to do |
+| Z80 in the oracle | done: full runs run a game's Z80 program (`nmd_oracle_main(game)`) |
+| Sound: YM2612, PSG, Z80 coroutine, host audio, WAV | done (first version) |
+| Sound checks against the reference emulators | `sndcmp.py`, run by hand (test ROM, full runs) |

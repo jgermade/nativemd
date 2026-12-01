@@ -5,7 +5,8 @@
  *   - The game's reset routine runs in a coroutine on the single host thread.
  *   - It runs until it reaches a wait point (wait_vblank / wait_until).
  *   - The engine then runs the active display (line loop, HINT), raises
- *     VBlank, runs the VINT handler, services chips and the host, and resumes
+ *     VBlank, runs the VINT handler, services chips, runs the Z80 program for
+ *     the frame, generates the frame's sound, services the host, and resumes
  *     the game. Interrupts are therefore only taken at wait points.
  */
 #include <stdarg.h>
@@ -78,6 +79,7 @@ bool nmd_init(const nmd_config *cfg, const nmd_game *game, const uint8_t *rom, s
     vdp_reset();
     io_reset();
     z80_reset_state();
+    sound_reset();
     for (size_t i = 0; i < NMD.chip_count; i++)
         if (NMD.chips[i].reset) NMD.chips[i].reset(NMD.chips[i].user);
     return true;
@@ -91,6 +93,8 @@ void nmd_shutdown(void)
     coro_destroy(game_coro);
     game_coro = NULL;
     entry_pc = 0;
+    z80_shutdown();
+    sound_shutdown();
     free(NMD.rom);
     memset(&NMD, 0, sizeof NMD);
     memset(&M68K, 0, sizeof M68K);
@@ -125,6 +129,43 @@ static bool take_interrupt(unsigned level, uint32_t vector)
 }
 
 static void hint_dispatch(void) { (void)take_interrupt(4, HW_VEC_HINT); }
+
+/*
+ * A masked VINT stays pending (status bit F stays set) and is taken at the next frame's
+ * VBlank if unmasked then. The hardware would take it as soon as the mask is lowered;
+ * that is timing the contract does not model.
+ */
+static void vblank_interrupt(void)
+{
+    if (vdp_vint_enabled()) (void)take_interrupt(6, HW_VEC_VINT);
+    else vdp_vint_ack();
+}
+static void hint_masked(void) {}
+
+/* ------------------------------------------------------------------------ */
+/* Stalls (stall_cycles)                                                     */
+/* ------------------------------------------------------------------------ */
+
+void nmd_stall(uint64_t cycles)
+{
+    /* Rounded to the nearest frame: the C declares a loop's cycles, a harness a whole handler's
+     * (the loop and a little more), and the two must give the same count. */
+    uint64_t frame = sound_frame_clocks();
+    uint64_t frames = (cycles * 7u + frame / 2) / frame;
+    if (!frames) return;
+    if (nmd_trace_enabled())
+        nmd_trace_comment("stall %llu cycles: %llu frame(s)", (unsigned long long)cycles,
+                          (unsigned long long)frames);
+    NMD.stall_frames += frames;
+}
+
+void stall_cycles(uint32_t cycles)
+{
+    if (((M68K.sr & M68K_SR_IMASK) >> 8) < 6)
+        nmd_fatal("stall_cycles(%u) with interrupts not masked (SR %04X): outside the contract",
+                  cycles, M68K.sr);
+    nmd_stall(cycles);
+}
 
 /* ------------------------------------------------------------------------ */
 /* Scheduler                                                                 */
@@ -171,24 +212,34 @@ static void sample_pads(void)
 
 static void run_one_frame(void)
 {
-    /* Game code until its next wait point. */
-    coro_resume(game_coro);
-    if (coro_done(game_coro)) {
-        NMD.finished = true;
-        return;
-    }
+    if (NMD.stall_frames) {
+        /* A frame of a stall: the machine runs on, the game (interrupts included) waits. */
+        NMD.stall_frames--;
+        vdp_frame(hint_masked);
+    } else {
+        /* Game code until its next wait point. */
+        coro_resume(game_coro);
+        if (coro_done(game_coro)) {
+            NMD.finished = true;
+            return;
+        }
 
-    /* Active display, then VBlank. */
-    vdp_frame(hint_dispatch);
-    /*
-     * A masked VINT stays pending (status bit F stays set) and is taken at the
-     * next frame's VBlank if unmasked then. The hardware would take it as soon
-     * as the mask is lowered; that is timing the contract does not model.
-     */
-    if (vdp_vint_enabled()) (void)take_interrupt(6, HW_VEC_VINT);
-    else vdp_vint_ack();
+        if (NMD.cfg.early_display) {
+            /* This frame's VBlank first, then the active display: the picture shows what
+             * the VBlank just sent to the VDP (the console shows it in the next scanout).
+             * The game's code and VINTs alternate exactly as in the contract's order. */
+            vblank_interrupt();
+            vdp_frame(hint_dispatch);
+        } else {
+            /* Active display, then VBlank. */
+            vdp_frame(hint_dispatch);
+            vblank_interrupt();
+        }
+    }
     for (size_t i = 0; i < NMD.chip_count; i++)
         if (NMD.chips[i].frame) NMD.chips[i].frame(NMD.chips[i].user);
+    z80_run_frame();
+    sound_end_frame();
 
     const nmd_host *h = &NMD.cfg.host;
     if (h->present_frame) {
