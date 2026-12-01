@@ -154,6 +154,10 @@ static void test_pack(void)
     nmd_run_frames(1);
     CHECK(pixel(1, 0) == WHITE && pixel(0, 0) == mix(GREEN, WHITE, 128),
           "pack: through a translucent sprite's empty pixels, the sprite behind is opaque: %08X %08X", pixel(1, 0), pixel(0, 0));
+    sprite(1, 128 + 0, 0, 0, 0x0002, 128 + 0);          /* translucent behind translucent: */
+    nmd_run_frames(1);                                  /* the first only (no double blend) */
+    CHECK(pixel(0, 0) == mix(GREEN, mix(GREEN, WHITE, 128), 128),   /* sprite 0, plane A, plane B */
+          "pack: two translucent sprites not blended twice: %08X", pixel(0, 0));
     sprite(0, 0, 0, 0, 0x0002, 0);
 
     uint32_t img[64] = { 0 };

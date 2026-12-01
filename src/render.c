@@ -151,7 +151,8 @@ static void draw_window(unsigned line, px *a, unsigned width)
 
 /* under (with an art pack, else NULL): for each pixel, the first sprite pixel below a
  * translucent one there (the VDP keeps only the first sprite's pixel; a see-through sprite
- * shows the sprite behind it). */
+ * shows the sprite behind it), if that one is opaque: two translucent ones (an object's
+ * pieces overlapping) would blend twice, a seam (the shield's middle column). */
 static void draw_sprites(unsigned line, px *out, px *under, unsigned width)
 {
     bool wide = h40();
@@ -192,7 +193,9 @@ static void draw_sprites(unsigned line, px *out, px *under, unsigned width)
                 const pack_entry *pe = pack ? pack_lookup(tile, (name >> 13) & 3) : NULL;
                 if (pe) {
                     px q = pack_pixel(pe, (uint8_t)(((name >> 13) & 3) * 16), p, (uint8_t)(name >> 15), row & 7, col & 7, NMD_PACK_SPRITES);
-                    if (q.col) *dst = q;                /* nothing drawn: the slot stays free */
+                    /* nothing drawn: the slot stays free; translucent behind translucent (an
+                     * object's own pieces overlapping): the first only, as the VDP */
+                    if (q.col && !(dst != &out[x] && q.tr)) *dst = q;
                 } else if (p) {
                     dst->col = (uint8_t)(((name >> 13) & 3) * 16 + p);
                     dst->pri = (uint8_t)(name >> 15);
