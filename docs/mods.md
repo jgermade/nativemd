@@ -198,4 +198,8 @@ those settings between frames.
   fills its window (224 lines scaled to the window's height, a multiple of 16, 320 below
   336, up to 416), and does not resize the window for a width that follows it; Sonic 1's
   "auto" applies it at each VBlank when it changes (planes redrawn in levels).
+- `nmd_pack_select_flip(flip)`: entries registered next are for one flip (H / V as drawn); the
+  exact flip wins over any. For sprites whose mirrored halves share tiles but should look
+  different (Sonic 1's shield shine sweeping across). The tile cache is now invalidated by a
+  generation counter (no clearing: entries can change every few frames).
 

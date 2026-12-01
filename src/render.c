@@ -77,7 +77,7 @@ static px cell_pixel(uint16_t name, unsigned x, unsigned y)
     unsigned col = (name & 0x0800) ? 7 - (x & 7) : (x & 7);
     uint8_t p = pattern_pixel(name & 0x7FF, row, col);
     if (nmd_pack_active()) {
-        const pack_entry *e = pack_lookup(name & 0x7FF, (name >> 13) & 3);
+        const pack_entry *e = pack_lookup(name & 0x7FF, (name >> 13) & 3, (name >> 11) & 3);
         if (e) return pack_pixel(e, (uint8_t)(((name >> 13) & 3) * 16), p, (uint8_t)(name >> 15), row, col, NMD_PACK_WINDOW);
     }
     px r = { (uint8_t)(p ? ((name >> 13) & 3) * 16 + p : 0), (uint8_t)(name >> 15), 0, 0, 0 };
@@ -113,7 +113,7 @@ static void draw_plane(unsigned line, int which, px *out, unsigned width)
         unsigned row = (name & 0x1000) ? 7 - (pyl & 7) : (pyl & 7);
         const uint8_t *pat = V.vram + (((name & 0x7FFu) * 32 + row * 4) & 0xFFFF);
         uint8_t pal = (uint8_t)(((name >> 13) & 3) * 16), pri = (uint8_t)(name >> 15);
-        const pack_entry *e = pack ? pack_lookup(name & 0x7FF, (name >> 13) & 3) : NULL;
+        const pack_entry *e = pack ? pack_lookup(name & 0x7FF, (name >> 13) & 3, (name >> 11) & 3) : NULL;
         /* the rest of this cell (and of a two-cell column) */
         unsigned n = 8 - (pxl & 7);
         if (cols && (((x - off) & ~15u) + 16 - (x - off)) < n) n = ((x - off) & ~15u) + 16 - (x - off);
@@ -190,7 +190,7 @@ static void draw_sprites(unsigned line, px *out, px *under, unsigned width)
                 unsigned col = (name & 0x0800) ? hcells * 8 - 1 - sx : sx;
                 unsigned tile = (name & 0x7FF) + (col >> 3) * vcells + (row >> 3);
                 uint8_t p = pattern_pixel(tile, row & 7, col & 7);
-                const pack_entry *pe = pack ? pack_lookup(tile, (name >> 13) & 3) : NULL;
+                const pack_entry *pe = pack ? pack_lookup(tile, (name >> 13) & 3, (name >> 11) & 3) : NULL;
                 if (pe) {
                     px q = pack_pixel(pe, (uint8_t)(((name >> 13) & 3) * 16), p, (uint8_t)(name >> 15), row & 7, col & 7, NMD_PACK_SPRITES);
                     /* nothing drawn: the slot stays free; translucent behind translucent (an

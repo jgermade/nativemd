@@ -19,6 +19,7 @@
 typedef struct pack_entry {
     uint8_t  pattern[32];
     int      palette;           /* 0-3, or -1: any line */
+    int      flip;              /* 0-3 (bit 0 H, bit 1 V, as drawn), or -1: any */
     uint8_t  alpha[16];         /* by the pixel's colour index (0-255); an image: [0] for all */
     bool     has_image;
     bool     has_pattern;
@@ -31,21 +32,26 @@ static pack_entry *entries;
 static size_t count, cap;
 
 typedef struct tile_slot {
-    uint8_t pattern[32];
-    bool    valid;
-    const pack_entry *line[4];  /* resolved per palette line */
+    uint8_t  pattern[32];
+    uint32_t gen;               /* resolved at this generation (0: never) */
+    const pack_entry *e[4][4];  /* resolved per palette line and flip */
 } tile_slot;
 static tile_slot slots[2048];
+static uint32_t generation = 1;  /* bumped by every change: slots resolve again (no clearing) */
+static int select_flip = -1;     /* nmd_pack_select_flip */
 
 bool nmd_pack_active(void) { return count != 0; }
 
-static void invalidate(void) { memset(slots, 0, sizeof slots); }
+static void invalidate(void) { generation++; }
+
+void nmd_pack_select_flip(int flip) { select_flip = flip < 0 || flip > 3 ? -1 : flip; }
 
 static pack_entry *add(const uint8_t pattern[32], int palette)
 {
     if (palette < -1 || palette > 3) palette = -1;
     for (size_t i = 0; i < count; i++)                  /* the same key: replaced */
-        if (entries[i].palette == palette && !memcmp(entries[i].pattern, pattern, 32)) return &entries[i];
+        if (entries[i].palette == palette && entries[i].flip == select_flip &&
+            !memcmp(entries[i].pattern, pattern, 32)) return &entries[i];
     if (count == cap) {
         size_t n = cap ? cap * 2 : 64;
         pack_entry *e = realloc(entries, n * sizeof *e);
@@ -57,6 +63,7 @@ static pack_entry *add(const uint8_t pattern[32], int palette)
     memset(e, 0, sizeof *e);
     memcpy(e->pattern, pattern, 32);
     e->palette = palette;
+    e->flip = select_flip;
     memset(e->alpha, 255, sizeof e->alpha);
     return e;
 }
@@ -98,29 +105,37 @@ void nmd_pack_clear(void)
     invalidate();
 }
 
-static const pack_entry *find(const uint8_t *pattern, int palette)
+/* The best entry for a pattern drawn with a palette line and a flip: the exact line over
+ * any line, then the exact flip over any flip. */
+static const pack_entry *find(const uint8_t *pattern, int palette, int flip)
 {
-    const pack_entry *any = NULL;
+    const pack_entry *best = NULL;
+    int best_score = 0;
     for (size_t i = 0; i < count; i++) {
-        if (memcmp(entries[i].pattern, pattern, 32)) continue;
-        if (entries[i].palette == palette) return &entries[i];
-        if (entries[i].palette < 0) any = &entries[i];
+        const pack_entry *e = &entries[i];
+        if (memcmp(e->pattern, pattern, 32)) continue;
+        int ps = e->palette == palette ? 2 : e->palette < 0 ? 1 : 0;
+        int fs = e->flip == flip ? 2 : e->flip < 0 ? 1 : 0;
+        int score = ps && fs ? ps * 4 + fs : 0;
+        if (score > best_score) { best = e; best_score = score; }
     }
-    return any;
+    return best;
 }
 
-/* The entry for VRAM tile `tile` drawn with palette line `palette`, or NULL. */
-const pack_entry *pack_lookup(unsigned tile, unsigned palette)
+/* The entry for VRAM tile `tile` drawn with palette line `palette` and flip `flip` (bit 0
+ * H, bit 1 V), or NULL. */
+const pack_entry *pack_lookup(unsigned tile, unsigned palette, unsigned flip)
 {
     tile &= 0x7FF;
     const uint8_t *pat = NMD.vdp.vram + tile * 32;
     tile_slot *s = &slots[tile];
-    if (!s->valid || memcmp(s->pattern, pat, 32)) {
+    if (s->gen != generation || memcmp(s->pattern, pat, 32)) {
         memcpy(s->pattern, pat, 32);
-        for (int p = 0; p < 4; p++) s->line[p] = find(pat, p);
-        s->valid = true;
+        for (int p = 0; p < 4; p++)
+            for (int f = 0; f < 4; f++) s->e[p][f] = find(pat, p, f);
+        s->gen = generation;
     }
-    return s->line[palette & 3];
+    return s->e[palette & 3][flip & 3];
 }
 
 uint8_t pack_entry_alpha(const pack_entry *e, unsigned index) { return e->alpha[index & 15]; }

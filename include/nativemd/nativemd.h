@@ -186,6 +186,11 @@ void nmd_pack_image(const uint8_t pattern[32], int palette, const uint32_t argb[
 enum { NMD_PACK_PLANE_A = 1, NMD_PACK_PLANE_B = 2, NMD_PACK_SPRITES = 4, NMD_PACK_WINDOW = 8, NMD_PACK_ALL = 15 };
 void nmd_pack_hblend(const uint8_t pattern[32], int palette, unsigned layers);
 void nmd_pack_clear(void);
+/* The flip (bit 0 H, bit 1 V, as the name table / sprite draws the tile; -1: any, the
+ * default) that the entries registered next are for: the same tile can then look different
+ * flipped (e.g. a sprite's mirrored halves). An entry for the exact flip wins over one for
+ * any flip; each entry is complete (alphas, pattern... set for it). */
+void nmd_pack_select_flip(int flip);
 bool nmd_pack_active(void);
 
 /*

@@ -210,6 +210,16 @@ static void test_pack(void)
           pixel(2, 16), pixel(3, 16));
     CHECK(pixel(9, 16) == WHITE, "hblend: plane B beside the tile untouched: %08X", pixel(9, 16));
 
+    /* An entry for one flip: tile 1 H-flipped at (3,0) drawn with the image, unflipped at
+     * (2,0) as the tile itself. */
+    nmd_pack_clear();
+    nmd_pack_select_flip(1);
+    nmd_pack_image(one, -1, img);
+    nmd_pack_select_flip(-1);
+    nmd_run_frames(1);
+    CHECK(pixel(16, 0) == RED && pixel(31, 0) == BLUE && pixel(24, 0) == 0xFFFFFF00u,
+          "pack: an entry for the H flip only: %08X %08X", pixel(16, 0), pixel(24, 0));
+
     nmd_pack_clear();
     nmd_run_frames(1);
     CHECK(pixel(0, 0) == GREEN && pixel(16, 0) == RED && !nmd_pack_active(), "pack: cleared");
