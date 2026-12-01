@@ -41,6 +41,7 @@ int nmd_play_main(int argc, char **argv, const nmd_game *game, const char *defau
         else if (!strcmp(a, "--native"))         native = true;
         else if (!strcmp(a, "--late-display"))   early = false;   /* the contract's frame order */
         else if (!strcmp(a, "--width") && v)      { width = atoi(v); i++; }   /* a wide picture (mod) */
+        else if (!strcmp(a, "--mod") && v)        i++;      /* a game mod's switch: the game reads it */
         else if (a[0] != '-' && !rom_path)        rom_path = a;
         else { rom_path = NULL; break; }
     }
@@ -50,7 +51,7 @@ int nmd_play_main(int argc, char **argv, const nmd_game *game, const char *defau
     else rom_path = NULL;
     if (!rom_path || !idle) {
         fprintf(stderr, "usage: %s ROM [--region jp|us|eu] [--pal] [--no-vsync] [--scale N] [--fullscreen] "
-                        "[--idle START:END] [--sym FILE] [--frames N] [--max-cycles N] [--native] [--late-display] [--width N]\n"
+                        "[--idle START:END] [--sym FILE] [--frames N] [--max-cycles N] [--native] [--late-display] [--width N] [--mod NAME[=VALUE]]...\n"
                         "  --region  jp (60 Hz, Japan), us (60 Hz, default), eu (50 Hz; --pal)\n"
                         "keys: arrows, A/S/D = A/B/C, Z/X/C = X/Y/Z, Enter = Start, P = pause, "
                         "Tab = fast forward, Caps Lock = HUD (FPS, vsync, rate), V = vsync, F = frame delay (both with the HUD on), M = mute, Alt+Enter (Cmd+Enter) = fullscreen, "

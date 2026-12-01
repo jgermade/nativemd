@@ -111,6 +111,7 @@ int nmd_hybrid_main(int argc, char **argv, const nmd_game *game)
             if (!oracle_parse_rom_writes(v, &rom_writes)) { fprintf(stderr, "nmd-hybrid: bad --rom-writes '%s' (ignore|fatal)\n", v); return 2; }
             i++;
         }
+        else if (!strcmp(a, "--mod") && v)        i++;      /* a game mod's switch: the game reads it */
         else if (a[0] != '-' && !rom_path)        rom_path = a;
         else { fprintf(stderr, "nmd-hybrid: bad argument '%s' (see hybrid_main.c)\n", a); return 2; }
     }
@@ -118,7 +119,7 @@ int nmd_hybrid_main(int argc, char **argv, const nmd_game *game)
         fprintf(stderr, "usage: nmd-hybrid ROM --frames N --idle START:END [--sym FILE] [--input FILE] "
                         "[--trace FILE] [--state-out FILE] [--max-cycles N] [--rom-writes ignore|fatal] "
                         "[--screenshot N:FILE.png]... [--region jp|us|eu] [--native] [--state FILE --pc ADDR] "
-                        "[--wav FILE] [--no-c] [--frame-hashes FILE] [--early-display] [--width N]\n");
+                        "[--wav FILE] [--no-c] [--frame-hashes FILE] [--early-display] [--width N] [--mod NAME[=VALUE]]...\n");
         return 2;
     }
 

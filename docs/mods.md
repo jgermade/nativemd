@@ -84,5 +84,12 @@ objects over the wider view.
    machine state); the client sets it at every VBlank from the camera and the level's widest
    limits (a boss arena that closes the limits keeps its sides), and moves the HUD to the
    left edge of what is shown. Tile strips no longer read left of the layout's X 0.
-5. Next: the special stage's sides, an HUD option (left edge or the view's), then
-   `fixbugs`.
+5. The special stage's sides (done 2026-12-01): SS_ShowLayout's culling widened by the
+   side. Its block matrix (16 x 16 blocks of 24 px, around the centre) reaches 192 px each
+   way, so at 424 px the outermost 20 px can miss a block; the matrix is RAM layout, left as
+   is. The results screen and the other screens drawn for 320 keep their picture in the
+   middle.
+6. The HUD option (done 2026-12-01): `--mod wide-hud=view` keeps the HUD where the console
+   had it (default `edge`: the left edge of what is shown). Play and hybrid runs accept
+   `--mod NAME[=VALUE]` and leave it to the game.
+7. Next: `fixbugs`.
