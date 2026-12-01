@@ -8,6 +8,8 @@
  * list, the per-line sprite and dot limits, masking by X = 0), the three priority
  * levels, the backdrop, the left-column blank. Not yet: shadow / highlight, interlace,
  * mode 4, the partial first column of two-cell vertical scroll.
+ * Art packs (pack.c, a mod): tiles drawn with a replacement image or an alpha, blended over
+ * the layers below; with no pack the composition is the VDP's.
  * Pixels are 0xFFRRGGBB; colours are CRAM's 3 bits per channel scaled to 8 bits.
  */
 #include <string.h>
@@ -36,8 +38,27 @@ unsigned vdp_width(void)
 /* A wide picture: the 320-pixel view sits in its middle, (width - 320) / 2 from the left. */
 static unsigned wide_off(unsigned width) { return width > 320 ? (width - 320) / 2 : 0; }
 
-/* One layer's pixel: palette index (0-63, 0 in a line = transparent) and priority. */
-typedef struct { uint8_t col, pri; } px;
+/* One layer's pixel: palette index (0-63, 0 in a line = transparent) and priority; with an
+ * art pack also its transparency (255 - alpha; 0 = opaque) and a replacement colour
+ * (0xFFRRGGBB; 0 = CRAM's colour of col). */
+typedef struct { uint8_t col, pri, tr; uint32_t argb; } px;
+
+/* A tile pixel through the art pack's entry (pack.c): row / col of the stored tile. */
+static px pack_pixel(const pack_entry *e, uint8_t pal, uint8_t p, uint8_t pri, unsigned row, unsigned col)
+{
+    px r = { 0, pri, 0, 0 };
+    unsigned alpha = pack_entry_alpha(e);
+    if (pack_entry_has_image(e)) {
+        uint32_t img = pack_entry_pixel(e, row, col);
+        alpha = alpha * (img >> 24) / 255;
+        r.argb = img | 0xFF000000u;
+        if (alpha) r.col = p ? (uint8_t)(pal + p) : (uint8_t)(pal + 1);   /* drawn, even on index 0 */
+    } else if (p && alpha) {
+        r.col = (uint8_t)(pal + p);
+    }
+    r.tr = (uint8_t)(255 - alpha);
+    return r;
+}
 
 static uint8_t pattern_pixel(unsigned tile, unsigned row, unsigned col)
 {
@@ -51,7 +72,11 @@ static px cell_pixel(uint16_t name, unsigned x, unsigned y)
     unsigned row = (name & 0x1000) ? 7 - (y & 7) : (y & 7);
     unsigned col = (name & 0x0800) ? 7 - (x & 7) : (x & 7);
     uint8_t p = pattern_pixel(name & 0x7FF, row, col);
-    px r = { (uint8_t)(p ? ((name >> 13) & 3) * 16 + p : 0), (uint8_t)(name >> 15) };
+    if (nmd_pack_active()) {
+        const pack_entry *e = pack_lookup(name & 0x7FF, (name >> 13) & 3);
+        if (e) return pack_pixel(e, (uint8_t)(((name >> 13) & 3) * 16), p, (uint8_t)(name >> 15), row, col);
+    }
+    px r = { (uint8_t)(p ? ((name >> 13) & 3) * 16 + p : 0), (uint8_t)(name >> 15), 0, 0 };
     return r;
 }
 
@@ -73,6 +98,7 @@ static void draw_plane(unsigned line, int which, px *out, unsigned width)
     bool cols = (V.reg[11] & 4) != 0;                   /* two-cell vertical scroll */
     unsigned wmask = w * 8 - 1, hmask = h * 8 - 1, vs = V.vsram[which] & 0x3FF;
     unsigned off = wide_off(width);
+    bool pack = nmd_pack_active();
     for (unsigned x = 0; x < width;) {
         if (cols) {                                     /* past the 20 columns: the nearest one */
             int c = ((int)x - (int)off) >> 4;
@@ -83,6 +109,7 @@ static void draw_plane(unsigned line, int which, px *out, unsigned width)
         unsigned row = (name & 0x1000) ? 7 - (pyl & 7) : (pyl & 7);
         const uint8_t *pat = V.vram + (((name & 0x7FFu) * 32 + row * 4) & 0xFFFF);
         uint8_t pal = (uint8_t)(((name >> 13) & 3) * 16), pri = (uint8_t)(name >> 15);
+        const pack_entry *e = pack ? pack_lookup(name & 0x7FF, (name >> 13) & 3) : NULL;
         /* the rest of this cell (and of a two-cell column) */
         unsigned n = 8 - (pxl & 7);
         if (cols && (((x - off) & ~15u) + 16 - (x - off)) < n) n = ((x - off) & ~15u) + 16 - (x - off);
@@ -90,8 +117,11 @@ static void draw_plane(unsigned line, int which, px *out, unsigned width)
             unsigned c = (pxl + k) & 7;
             if (name & 0x0800) c = 7 - c;
             uint8_t b = pat[c >> 1], p = (c & 1) ? (b & 0x0F) : (b >> 4);
+            if (e) { out[x] = pack_pixel(e, pal, p, pri, row, c); continue; }
             out[x].col = p ? (uint8_t)(pal + p) : 0;
             out[x].pri = pri;
+            out[x].tr = 0;
+            out[x].argb = 0;
         }
     }
 }
@@ -114,15 +144,19 @@ static void draw_window(unsigned line, px *a, unsigned width)
     }
 }
 
-static void draw_sprites(unsigned line, px *out, unsigned width)
+/* under (with an art pack, else NULL): for each pixel, the first sprite pixel below a
+ * translucent one there (the VDP keeps only the first sprite's pixel; a see-through sprite
+ * shows the sprite behind it). */
+static void draw_sprites(unsigned line, px *out, px *under, unsigned width)
 {
     bool wide = h40();
     unsigned sat = (V.reg[5] & (wide ? 0x7Eu : 0x7Fu)) << 9;
     unsigned max_total = wide ? 80 : 64, max_line = wide ? 20 * width / 320 : 16, max_dots = width;
     int off = (int)wide_off(width);                     /* a wide picture: the view's offset */
     unsigned index = 0, on_line = 0, dots = 0;
-    bool nonzero_x = false, masked = false;
+    bool nonzero_x = false, masked = false, pack = nmd_pack_active();
     memset(out, 0, width * sizeof *out);
+    if (under) memset(under, 0, width * sizeof *under);
     for (unsigned n = 0; n < max_total; n++) {
         const uint8_t *e = V.vram + ((sat + index * 8) & 0xFFFF);
         int y = (int)(be16(e) & 0x3FF) - 128;
@@ -141,19 +175,60 @@ static void draw_sprites(unsigned line, px *out, unsigned width)
                 dots++;
                 if (masked) continue;
                 int x = (int)xraw - 128 + (int)sx + off;
-                if (x < 0 || x >= (int)width || out[x].col) continue;
+                if (x < 0 || x >= (int)width) continue;
+                px *dst = &out[x];
+                if (dst->col) {                         /* taken: below a translucent one only */
+                    if (!under || !dst->tr || under[x].col) continue;
+                    dst = &under[x];
+                }
                 unsigned col = (name & 0x0800) ? hcells * 8 - 1 - sx : sx;
                 unsigned tile = (name & 0x7FF) + (col >> 3) * vcells + (row >> 3);
                 uint8_t p = pattern_pixel(tile, row & 7, col & 7);
-                if (p) {
-                    out[x].col = (uint8_t)(((name >> 13) & 3) * 16 + p);
-                    out[x].pri = (uint8_t)(name >> 15);
+                const pack_entry *pe = pack ? pack_lookup(tile, (name >> 13) & 3) : NULL;
+                if (pe) {
+                    px q = pack_pixel(pe, (uint8_t)(((name >> 13) & 3) * 16), p, (uint8_t)(name >> 15), row & 7, col & 7);
+                    if (q.col) *dst = q;                /* nothing drawn: the slot stays free */
+                } else if (p) {
+                    dst->col = (uint8_t)(((name >> 13) & 3) * 16 + p);
+                    dst->pri = (uint8_t)(name >> 15);
+                    dst->tr = 0;
+                    dst->argb = 0;
                 }
             }
             if (dots >= max_dots) break;
         }
         if (link == 0 || link >= max_total) break;
         index = link;
+    }
+}
+
+/* With an art pack: the layers in the VDP's priority order, each not opaque one blended
+ * over what is below it (the next layers, then the backdrop). */
+static uint32_t blend(uint32_t over, uint32_t under, unsigned alpha)
+{
+    uint32_t r = 0xFF000000u;
+    for (int sh = 0; sh < 24; sh += 8) {
+        unsigned o = (over >> sh) & 0xFF, u = (under >> sh) & 0xFF;
+        r |= (uint32_t)((o * alpha + u * (255 - alpha) + 127) / 255) << sh;
+    }
+    return r;
+}
+static void compose_blended(uint32_t *row, unsigned width, const px *a, const px *b, const px *s,
+                            const px *s2, uint32_t backdrop)
+{
+    for (unsigned x = 0; x < width; x++) {
+        const px *order[8] = { &s[x], &s2[x], &a[x], &b[x], &s[x], &s2[x], &a[x], &b[x] }, *l[4];
+        unsigned n = 0;
+        for (int i = 0; i < 8 && n < 4; i++)
+            if (order[i]->col && (order[i]->pri != 0) == (i < 4)) l[n++] = order[i];
+        unsigned k = 0;                                 /* the first opaque layer */
+        while (k < n && l[k]->tr) k++;
+        uint32_t c = k < n ? (l[k]->argb ? l[k]->argb : rgb(V.cram[l[k]->col])) : backdrop;
+        while (k-- > 0) {
+            uint32_t over = l[k]->argb ? l[k]->argb : rgb(V.cram[l[k]->col]);
+            c = blend(over, c, 255u - l[k]->tr);
+        }
+        row[x] = c;
     }
 }
 
@@ -177,12 +252,14 @@ void vdp_render_line(unsigned line)
         for (unsigned x = 0; x < NMD_FB_WIDTH; x++) row[x] = backdrop;
         return;
     }
-    px a[NMD_FB_WIDTH], b[NMD_FB_WIDTH], s[NMD_FB_WIDTH];
+    px a[NMD_FB_WIDTH], b[NMD_FB_WIDTH], s[NMD_FB_WIDTH], s2[NMD_FB_WIDTH];
+    bool pack = nmd_pack_active();
     draw_plane(line, 1, b, width);
     draw_plane(line, 0, a, width);
     draw_window(line, a, width);
-    draw_sprites(line, s, width);
-    for (unsigned x = 0; x < width; x++) {
+    draw_sprites(line, s, pack ? s2 : NULL, width);
+    if (pack) compose_blended(row, width, a, b, s, s2, backdrop);
+    else for (unsigned x = 0; x < width; x++) {
         const px *top;
         if      (s[x].col && s[x].pri) top = &s[x];
         else if (a[x].col && a[x].pri) top = &a[x];

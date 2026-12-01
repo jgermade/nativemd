@@ -139,6 +139,12 @@ void nmd_trace_poll_end_bus(nmd_trace_bus b);
 bool nmd_trace_poll_active_bus(nmd_trace_bus b);
 
 /* vdp.c */
+typedef struct pack_entry pack_entry;   /* pack.c: art packs (nmd_pack_*) */
+const pack_entry *pack_lookup(unsigned tile, unsigned palette);
+uint8_t  pack_entry_alpha(const pack_entry *e);
+bool     pack_entry_has_image(const pack_entry *e);
+uint32_t pack_entry_pixel(const pack_entry *e, unsigned row, unsigned col);
+
 void     vdp_reset(void);
 uint16_t vdp_rd16(uint32_t addr);
 void     vdp_wr16(uint32_t addr, uint16_t v);

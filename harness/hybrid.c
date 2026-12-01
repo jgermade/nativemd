@@ -30,6 +30,7 @@
 #include "hybrid.h"
 #include "oracle/oracle.h"
 #include "png.h"
+#include "pack_load.h"
 
 /* --screenshot N:FILE: the picture presented at the end of frame N (1-based). */
 #define MAX_SHOTS 64
@@ -60,7 +61,7 @@ static void fatal_handler(const char *msg)
 
 int nmd_hybrid_main(int argc, char **argv, const nmd_game *game)
 {
-    const char *rom_path = NULL, *idle = NULL, *input = NULL, *trace_path = NULL, *state_out = NULL, *wav_path = NULL;
+    const char *rom_path = NULL, *idle = NULL, *input = NULL, *trace_path = NULL, *state_out = NULL, *wav_path = NULL, *pack_dir = NULL;
     const char *state_in = NULL, *entry = NULL;
     const char *syms[4];
     int nsyms = 0;
@@ -112,6 +113,7 @@ int nmd_hybrid_main(int argc, char **argv, const nmd_game *game)
             i++;
         }
         else if (!strcmp(a, "--mod") && v)        i++;      /* a game mod's switch: the game reads it */
+        else if (!strcmp(a, "--pack") && v)       { pack_dir = v; i++; }   /* an art pack (mod) */
         else if (a[0] != '-' && !rom_path)        rom_path = a;
         else { fprintf(stderr, "nmd-hybrid: bad argument '%s' (see hybrid_main.c)\n", a); return 2; }
     }
@@ -119,7 +121,7 @@ int nmd_hybrid_main(int argc, char **argv, const nmd_game *game)
         fprintf(stderr, "usage: nmd-hybrid ROM --frames N --idle START:END [--sym FILE] [--input FILE] "
                         "[--trace FILE] [--state-out FILE] [--max-cycles N] [--rom-writes ignore|fatal] "
                         "[--screenshot N:FILE.png]... [--region jp|us|eu] [--native] [--state FILE --pc ADDR] "
-                        "[--wav FILE] [--no-c] [--frame-hashes FILE] [--early-display] [--width N] [--mod NAME[=VALUE]]...\n");
+                        "[--wav FILE] [--no-c] [--frame-hashes FILE] [--early-display] [--width N] [--mod NAME[=VALUE]]... [--pack DIR]\n");
         return 2;
     }
 
@@ -165,6 +167,7 @@ int nmd_hybrid_main(int argc, char **argv, const nmd_game *game)
     }
     if (no_c && native) { fprintf(stderr, "nmd-hybrid: --no-c and --native exclude each other\n"); return 2; }
     if (!nmd_init(&cfg, game, rom, rom_size)) return 2;
+    if (pack_dir && !nmd_pack_load(pack_dir)) return 2;
     nmd_set_fatal_handler(fatal_handler);
 
     oracle_setup();

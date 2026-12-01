@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "play.h"
+#include "pack_load.h"
 #include "oracle/oracle.h"
 #include "sdl/sdl_host.h"
 
@@ -15,7 +16,7 @@ static void fatal_handler(const char *msg)
 
 int nmd_play_main(int argc, char **argv, const nmd_game *game, const char *default_idle)
 {
-    const char *rom_path = NULL, *idle = default_idle, *syms[4];
+    const char *pack_dir = NULL, *rom_path = NULL, *idle = default_idle, *syms[4];
     int nsyms = 0, scale = 3;
     bool fullscreen = false, vsync = true, overseas = true;
     nmd_video video = NMD_VIDEO_NTSC;
@@ -42,6 +43,7 @@ int nmd_play_main(int argc, char **argv, const nmd_game *game, const char *defau
         else if (!strcmp(a, "--late-display"))   early = false;   /* the contract's frame order */
         else if (!strcmp(a, "--width") && v)      { width = atoi(v); i++; }   /* a wide picture (mod) */
         else if (!strcmp(a, "--mod") && v)        i++;      /* a game mod's switch: the game reads it */
+        else if (!strcmp(a, "--pack") && v)       { pack_dir = v; i++; }   /* an art pack (mod) */
         else if (a[0] != '-' && !rom_path)        rom_path = a;
         else { rom_path = NULL; break; }
     }
@@ -76,6 +78,7 @@ int nmd_play_main(int argc, char **argv, const nmd_game *game, const char *defau
     nmd_config cfg = { .video = video, .overseas = overseas, .host = nmd_sdl_host(sdl), .early_display = early,
                        .width = (unsigned)width };
     if (!nmd_init(&cfg, game, rom, rom_size)) return 2;
+    if (pack_dir && !nmd_pack_load(pack_dir)) return 2;
     nmd_set_fatal_handler(fatal_handler);
 
     oracle_setup();

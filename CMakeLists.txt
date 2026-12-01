@@ -28,6 +28,7 @@ add_library(nativemd
     src/trace.c
     src/vdp.c
     src/render.c
+    src/pack.c
     src/psg.c
     src/sound.c
     src/ym2612.cpp
@@ -95,8 +96,8 @@ target_link_libraries(nmd_compare PUBLIC nativemd)
 target_compile_options(nmd_compare PRIVATE ${NMD_WARNINGS})
 
 # Oracle (Musashi + the engine's hardware), suites and hybrid execution.
-add_library(nmd_harness STATIC harness/oracle/oracle.c harness/oracle/oracle_cli.c harness/suite.c harness/hybrid.c harness/png.c)
-target_include_directories(nmd_harness PUBLIC harness)
+add_library(nmd_harness STATIC harness/oracle/oracle.c harness/oracle/oracle_cli.c harness/suite.c harness/hybrid.c harness/png.c harness/pack_load.c)
+target_include_directories(nmd_harness PUBLIC harness PRIVATE third_party)
 target_link_libraries(nmd_harness PUBLIC nativemd nmd_compare musashi_cpu)
 target_compile_options(nmd_harness PRIVATE ${NMD_WARNINGS})
 

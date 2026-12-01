@@ -33,7 +33,8 @@ weakening the verification. Draft; the first one to build is widescreen.
 | Wide picture | `nmd_config.width` > 320 (336-424, multiple of 16): the 320-pixel view in the middle, (width - 320) / 2 more on each side: planes scrolled as the view (H40 planes are 512 px wide: no repeat up to 496), sprites where their 9-bit X reaches (X 128 - side .. 447 + side: up to 52 px a side at 424, with X = 0 still the mask), the window plane in the view only; the host's window for the new aspect | 320 / 256 from the VDP's H40 / H32 |
 | Sprite limits | per-line sprite and dot limits raised (no flicker) | the VDP's 20 / 320 (H40) |
 | Ends blanked | `nmd_wide_blank(left, right)`: the wide picture's first / last pixels black (past a level's ends) | 0, 0 |
-| Art overrides | tiles / palettes replaced at DMA / VRAM-write time from files keyed by source address (ROM offset) | none |
+| Art packs (A) | the renderer draws tiles keyed by their pattern (+ palette line) with a replacement image (true colour, alpha) or an alpha: `nmd_pack_*`, `--pack DIR` | none |
+| Art overrides (B) | tiles / palettes replaced as they are written to VRAM / CRAM, keyed by content, within the console's limits (planned) | none |
 | Input read early | (game mod below; the engine needs nothing) | |
 
 The wide picture changes nothing in VRAM, VDP registers or timing: only the renderer reads
@@ -126,3 +127,30 @@ mod and its input one frame later gives, frame by frame, the pictures of the run
 the mod. Latency (the client's `input_latency.sh`, from the sample to the picture): 3
 frames in the contract's order, 2 with early display, 1 with early display and the mod.
 Off in demos (recorded input).
+
+## Art packs: kind A, at render time (2026-12-01)
+
+Decided with the user: both kinds of art override, A first. A tile's art reaches VRAM
+decompressed (Sonic 1: Nemesis, Kosinski, by the game's code), so a pack is keyed by what
+the renderer sees, the tile's pattern (its 32 bytes) and optionally its palette line, not by
+a ROM address.
+
+- Engine (`src/pack.c`, `nativemd.h`): `nmd_pack_alpha(pattern, line, alpha)` (the tile's
+  own colours, blended), `nmd_pack_image(pattern, line, argb[64])` (an 8x8 true-colour
+  replacement with alpha, flipped as the tile), `nmd_pack_clear`. A cache of the 2048 VRAM
+  tiles re-resolves a tile when its 32 bytes change (no VRAM write path involved). The
+  renderer: with no entry, the VDP's composition unchanged (same pictures, checked by
+  frame hashes); with entries, pixels carry an alpha and a colour and are blended in the
+  VDP's priority order over the layers below and the backdrop. The VDP keeps only the first
+  sprite's pixel; with a pack, the first sprite pixel behind a translucent one is kept too,
+  so a see-through sprite shows the sprite behind it. Not machine state.
+- Harness: `--pack DIR` (hybrid and play) reads `DIR/pack.txt` (`harness/pack_load.c`):
+  `alpha PATTERN LINE ALPHA` and `image PATTERN LINE FILE X Y [ALPHA]` (PNG via stb_image).
+- `test_render`: alpha over the backdrop / plane B / a sprite, a palette line's entry, an
+  image (its alpha 0 hides the tile's pixel; flips), a sprite behind a translucent one,
+  clearing.
+- First use: Sonic 1's `transparency` mod (the client): the shield and the invincibility
+  stars drawn every frame, at an alpha, instead of flickering.
+- Next: 2x / 4x images; a tool listing the tiles of a frame with their patterns (to write
+  packs); kind B.
+

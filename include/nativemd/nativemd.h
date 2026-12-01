@@ -141,6 +141,23 @@ const uint32_t *nmd_framebuffer(int *width, int *height);
 void nmd_wide_blank(unsigned left, unsigned right);
 
 /*
+ * Art packs (a mod; docs/mods.md, "Art overrides", kind A): the renderer draws some 8x8
+ * tiles differently. An entry is keyed by a tile's pattern (its 32 bytes in VRAM, 4 bits a
+ * pixel, as the VDP stores them) and a palette line (0-3, or -1: any line; an entry for the
+ * line wins over one for any line). nmd_pack_alpha: the tile's own colours at `alpha`
+ * (0 = invisible .. 255 = opaque), blended over what is behind it (the layers below in the
+ * VDP's priority order, then the backdrop). nmd_pack_image: an 8x8 replacement,
+ * 0xAARRGGBB, row-major as the tile is stored (flips apply to it as to the tile); its alpha
+ * blends the same way (0: nothing drawn there, even where the tile had a colour).
+ * Registering a key again replaces its entry. Not machine state: VRAM, CRAM and the game
+ * are untouched; with no entry the picture is the VDP's.
+ */
+void nmd_pack_alpha(const uint8_t pattern[32], int palette, uint8_t alpha);
+void nmd_pack_image(const uint8_t pattern[32], int palette, const uint32_t argb[64]);
+void nmd_pack_clear(void);
+bool nmd_pack_active(void);
+
+/*
  * Machine state snapshot (docs/harness.md, "State files"): CPU registers,
  * RAM, VRAM, CRAM, VSRAM, VDP registers, Z80 RAM, the VDP / I/O / Z80
  * latches and the PSG's registers. Used to capture the inputs of a routine on the oracle and replay

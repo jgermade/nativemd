@@ -2,7 +2,7 @@
  * test_render.c - the VDP renderer (src/render.c) on hand-made VRAM, CRAM, VSRAM and
  * registers: the backdrop, plane B and A tiles with flips and palettes, priorities
  * between planes and sprites, horizontal scroll per line, the window, the sprite link
- * list and its per-line limit, the display-off backdrop.
+ * list and its per-line limit, the display-off backdrop; the wide picture; art packs.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -110,6 +110,66 @@ static void test_wide(void)
     setup_width = 0;
 }
 
+/* Art packs (nmd_pack_*, a mod): an alpha for a tile's colours, an image replacing a tile
+ * (flipped as the tile), an entry for one palette line, sprites blended over planes. */
+static uint32_t mix(uint32_t over, uint32_t under, unsigned alpha)
+{
+    uint32_t r = 0xFF000000u;
+    for (int sh = 0; sh < 24; sh += 8)
+        r |= (uint32_t)((((over >> sh) & 0xFF) * alpha + ((under >> sh) & 0xFF) * (255 - alpha) + 127) / 255) << sh;
+    return r;
+}
+static void test_pack(void)
+{
+    setup();
+    uint8_t green[32], one[32];
+    memcpy(green, vram + 32 * 2, 32);                   /* tile 2: all colour 4 */
+    memcpy(one, vram + 32 * 1, 32);                     /* tile 1: top-left pixel colour 3 */
+    put16(0xC000, 0x0002);                              /* plane A (0,0): tile 2 */
+    put16(0xC000 + 2, 0x2002);                          /* (1,0): tile 2, palette line 1 */
+    nmd_run_frames(1);
+    CHECK(pixel(0, 0) == GREEN && !nmd_pack_active(), "pack: none yet");
+
+    nmd_pack_alpha(green, 0, 128);                      /* line 0 only */
+    nmd_run_frames(1);
+    CHECK(pixel(0, 0) == mix(GREEN, BLUE, 128), "pack: alpha over the backdrop: %08X", pixel(0, 0));
+    CHECK(pixel(8, 0) == 0xFF000000u, "pack: another line untouched: %08X", pixel(8, 0));   /* line 1, colour 4: black */
+
+    put16(0xE000, 0x2003);                              /* plane B below: tile 3, line 1 (white) */
+    nmd_run_frames(1);
+    CHECK(pixel(0, 0) == mix(GREEN, WHITE, 128), "pack: alpha over plane B: %08X", pixel(0, 0));
+
+    sprite(0, 128 + 0, 0, 0, 0x0002, 128 + 0);          /* a sprite of tile 2 on top */
+    nmd_run_frames(1);
+    CHECK(pixel(0, 0) == mix(GREEN, mix(GREEN, WHITE, 128), 128), "pack: sprite over plane A over plane B: %08X", pixel(0, 0));
+    sprite(0, 128 + 0, 0, 1, 0x0002, 128 + 0);          /* the translucent sprite first, */
+    sprite(1, 128 + 0, 0, 0, 0x2003, 128 + 0);          /* an opaque one (white) behind it */
+    nmd_run_frames(1);
+    CHECK(pixel(0, 0) == mix(GREEN, WHITE, 128), "pack: the sprite behind a translucent one: %08X", pixel(0, 0));
+    uint8_t dots[32] = { 0 };                           /* tile 4: a translucent tile, mostly index 0 */
+    dots[0] = 0x40;
+    memcpy(vram + 32 * 4, dots, 32);
+    nmd_pack_alpha(dots, -1, 128);
+    sprite(0, 128 + 0, 0, 1, 0x0004, 128 + 0);
+    nmd_run_frames(1);
+    CHECK(pixel(1, 0) == WHITE && pixel(0, 0) == mix(GREEN, WHITE, 128),
+          "pack: through a translucent sprite's empty pixels, the sprite behind is opaque: %08X %08X", pixel(1, 0), pixel(0, 0));
+    sprite(0, 0, 0, 0, 0x0002, 0);
+
+    uint32_t img[64] = { 0 };
+    img[7] = 0xFFFFFF00u;                               /* stored column 7 of row 0: yellow */
+    nmd_pack_image(one, -1, img);
+    put16(0xC000 + 4, 0x0001);                          /* (2,0): tile 1 */
+    put16(0xC000 + 6, 0x0801);                          /* (3,0): tile 1, H flip */
+    nmd_run_frames(1);
+    CHECK(pixel(16, 0) == BLUE && pixel(23, 0) == 0xFFFFFF00u, "pack: image (its alpha 0 hides the tile's own pixel): %08X %08X", pixel(16, 0), pixel(23, 0));
+    CHECK(pixel(24, 0) == 0xFFFFFF00u && pixel(31, 0) == BLUE, "pack: image flipped as the tile");
+
+    nmd_pack_clear();
+    nmd_run_frames(1);
+    CHECK(pixel(0, 0) == GREEN && pixel(16, 0) == RED && !nmd_pack_active(), "pack: cleared");
+}
+
 int main(void)
 {
     setup();
@@ -168,6 +228,7 @@ int main(void)
     CHECK(pixel(16, 0) == BLUE && pixel(100, 100) == BLUE, "display off: backdrop");
 
     test_wide();
+    test_pack();
     nmd_shutdown();
     if (failures) { fprintf(stderr, "%d failure(s)\n", failures); return 1; }
     printf("test_render: ok\n");
