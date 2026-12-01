@@ -157,7 +157,13 @@ static void draw_sprites(unsigned line, px *out, px *under, unsigned width)
 {
     bool wide = h40();
     unsigned sat = (V.reg[5] & (wide ? 0x7Eu : 0x7Fu)) << 9;
-    unsigned max_total = wide ? 80 : 64, max_line = wide ? 20 * width / 320 : 16, max_dots = width;
+    /* The per-line limits are the VDP's (20 sprites and 320 dots in H40), in a wide picture
+     * too: games rely on them (Sonic 1's title fills a line's dots with off-screen sprites so
+     * that Sonic's lower part is not drawn). Only sprites wholly in the wide picture's sides
+     * do not count: ones the game would have culled; off-picture ones count as off-screen
+     * ones do on the VDP. */
+    unsigned max_total = wide ? 80 : 64, max_line = wide ? 20 : 16, max_dots = wide ? 320 : 256;
+    bool view_full = false;                             /* the line's limits reached */
     int off = (int)wide_off(width);                     /* a wide picture: the view's offset */
     unsigned index = 0, on_line = 0, dots = 0;
     bool nonzero_x = false, masked = false, pack = nmd_pack_active();
@@ -170,15 +176,24 @@ static void draw_sprites(unsigned line, px *out, px *under, unsigned width)
         unsigned link = e[3] & 0x7F;
         uint16_t name = be16(e + 4);
         unsigned xraw = be16(e + 6) & 0x1FF;
-        if ((int)line >= y && (int)line < y + (int)vcells * 8) {
-            if (++on_line > max_line) break;            /* sprite overflow */
+        int vx = (int)xraw - 128;                       /* in the 320 view's coordinates */
+        int sw = (int)hcells * 8, side = off;
+        bool in_side = (vx + sw > -side && vx + sw <= 0) || (vx >= 320 && vx < 320 + side);
+        bool counts = width <= 320 || xraw == 0 || !in_side;   /* X = 0: a mask */
+        if ((int)line >= y && (int)line < y + (int)vcells * 8 && !(counts && view_full)) {
+            if (counts && ++on_line > max_line) {       /* sprite overflow */
+                view_full = true;
+                goto next;
+            }
             if (xraw == 0 && nonzero_x) masked = true;  /* X = 0 masks the rest of the line */
             if (xraw != 0) nonzero_x = true;
             unsigned sy = line - (unsigned)y;
             unsigned row = (name & 0x1000) ? vcells * 8 - 1 - sy : sy;
             for (unsigned sx = 0; sx < hcells * 8; sx++) {
-                if (dots >= max_dots) break;            /* dot overflow */
-                dots++;
+                if (counts) {
+                    if (dots >= max_dots) { view_full = true; break; }   /* dot overflow */
+                    dots++;
+                }
                 if (masked) continue;
                 int x = (int)xraw - 128 + (int)sx + off;
                 if (x < 0 || x >= (int)width) continue;
@@ -204,8 +219,8 @@ static void draw_sprites(unsigned line, px *out, px *under, unsigned width)
                     dst->argb = 0;
                 }
             }
-            if (dots >= max_dots) break;
         }
+    next:
         if (link == 0 || link >= max_total) break;
         index = link;
     }

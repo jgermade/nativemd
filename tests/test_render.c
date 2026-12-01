@@ -106,6 +106,17 @@ static void test_wide(void)
     nmd_run_frames(1);
     CHECK(pixel(39, 8) == 0xFF000000u && pixel(40, 8) == WHITE && pixel(368, 8) == 0xFF000000u &&
           pixel(359, 100) == BLUE, "wide: blanked up to the view only");
+    /* The per-line limits in a wide picture: 21 sprites in the view on a line, the 21st
+     * dropped as on the VDP; one wholly in the left side drawn without counting. */
+    nmd_wide_blank(0, 0);
+    for (unsigned i = 1; i <= 21; i++) sprite(i, 128 + 100, 0, i + 1, 0x2003, 128 + 8 * i);
+    sprite(22, 128 + 100, 0, 0, 0x2003, 128 - 30);      /* view x -30: in the side */
+    sprite(0, 0, 0, 1, 0x0002, 0);
+    nmd_run_frames(1);
+    CHECK(pixel(40 + 8 * 20, 100) == WHITE && pixel(40 + 8 * 21, 100) != WHITE,
+          "wide: the view's 21st sprite on a line dropped: %08X", pixel(40 + 8 * 21, 100));
+    CHECK(pixel(10, 100) == WHITE, "wide: a sprite in the side drawn without counting: %08X", pixel(10, 100));
+    sprite(0, 0, 0, 0, 0x0002, 0);
     nmd_wide_blank(0, 0);
     setup_width = 0;
 }

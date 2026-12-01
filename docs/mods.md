@@ -30,7 +30,7 @@ weakening the verification. Draft; the first one to build is widescreen.
 
 | Capability | What the engine does | Off |
 |---|---|---|
-| Wide picture | `nmd_config.width` > 320 (336-424, multiple of 16): the 320-pixel view in the middle, (width - 320) / 2 more on each side: planes scrolled as the view (H40 planes are 512 px wide: no repeat up to 496), sprites where their 9-bit X reaches (X 128 - side .. 447 + side: up to 52 px a side at 424, with X = 0 still the mask), the window plane in the view only; the host's window for the new aspect | 320 / 256 from the VDP's H40 / H32 |
+| Wide picture | `nmd_config.width` > 320 (336-424, multiple of 16): the 320-pixel view in the middle, (width - 320) / 2 more on each side: planes scrolled as the view (H40 planes are 512 px wide: no repeat up to 496), sprites where their 9-bit X reaches (X 128 - side .. 447 + side, with X = 0 still the mask), the per-line limits the VDP's (20 sprites, 320 dots; sprites wholly in the sides not counted, off-picture ones counted: games use off-screen sprites to fill a line), the window plane in the view only; the host's window for the new aspect | 320 / 256 from the VDP's H40 / H32 |
 | Sprite limits | per-line sprite and dot limits raised (no flicker) | the VDP's 20 / 320 (H40) |
 | Ends blanked | `nmd_wide_blank(left, right)`: the wide picture's first / last pixels black (past a level's ends) | 0, 0 |
 | Art packs (A) | the renderer draws tiles keyed by their pattern (+ palette line) with a replacement image (true colour, alpha) or an alpha: `nmd_pack_*`, `--pack DIR` | none |
