@@ -200,6 +200,9 @@ void nmd_pack_column_signal(const uint8_t pattern[32], int palette, const uint8_
  */
 void nmd_pack_streaks(const uint8_t pattern[32], int palette, uint32_t head_argb, uint32_t tail_argb);
 void nmd_pack_streak_state(int plane, int per_column, const uint16_t *head, const uint8_t *length);
+/* The tile's colour indices (bit i: index i, bit 0: its empty pixels) the column signal
+ * replaces; the others keep the tile's own (e.g. grass at a waterfall's foot). All by default. */
+void nmd_pack_column_signal_mask(const uint8_t pattern[32], int palette, uint16_t mask);
 /* Plane 0 (A) or 1 (B): an offset (rows) for each of its 512 pixel columns. */
 void nmd_pack_column_offsets(int plane, const uint8_t offsets[512]);
 /* nmd_pack_alpha with one alpha per colour index 0-15 (e.g. highlights opaque, the rest see-through). */

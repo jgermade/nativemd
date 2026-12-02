@@ -275,7 +275,12 @@ static void test_pack(void)
     CHECK(pixel(0, 32) == GREEN && pixel(1, 32) == 0xFF000000u, "pack: column offsets: %08X", pixel(0, 32));
     offs[0] = 0;
     nmd_pack_column_offsets(1, offs);
+    nmd_pack_column_signal_mask(green, -1, 1u << 0);    /* only empty pixels: tile 2 has none */
+    nmd_run_frames(1);
+    uint32_t masked = pixel(0, 32);
     nmd_pack_column_signal(green, -1, NULL);
+    nmd_run_frames(1);
+    CHECK(masked == pixel(0, 32), "pack: column signal mask keeps the tile's colours: %08X %08X", masked, pixel(0, 32));
 
     /* Streaks: a drop in plane B's column 3, head at y 39 (opaque white), 4 long, tail
      * colour transparent: the head white, the pixel above blended, above the tail none. */

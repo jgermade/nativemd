@@ -27,6 +27,7 @@ typedef struct pack_entry {
     uint8_t  variants;          /* how many (1-4): a cell picks one by its place */
     bool     by_column;         /* the place is the cell's column only (a column of cells: one variant) */
     bool     has_signal;        /* column signal: the colour from signal[], by plane position */
+    uint16_t signal_mask;       /* the tile's colour indices it replaces (bit i: index i) */
     bool     has_streaks;       /* drops drawn over it (nmd_pack_streaks) */
     uint32_t streak_head, streak_tail;   /* 0xAARRGGBB at a drop's head and its tail's end */
     uint8_t  signal[8][32];
@@ -162,7 +163,7 @@ static uint8_t column_offset[2][512];                   /* nmd_pack_column_offse
 
 unsigned pack_entry_index(const pack_entry *e, unsigned p, unsigned row, unsigned col, unsigned place, int ax, int ay)
 {
-    if (e->has_signal && ax >= 0) {                     /* a plane pixel (ax, ay): the column's signal */
+    if (e->has_signal && ax >= 0 && (e->signal_mask >> (p & 15)) & 1) {   /* a plane pixel (ax, ay): the column's signal */
         unsigned w = (place >> 16) & 1;
         return e->signal[ax & 7][((unsigned)ay + column_offset[w][ax & 511]) & 31];
     }
@@ -196,7 +197,15 @@ void nmd_pack_column_signal(const uint8_t pattern[32], int palette, const uint8_
 {
     pack_entry *e = add(pattern, palette);
     e->has_signal = signal != NULL;
+    e->signal_mask = 0xFFFF;
     if (signal) memcpy(e->signal, signal, sizeof e->signal);
+    invalidate();
+}
+
+void nmd_pack_column_signal_mask(const uint8_t pattern[32], int palette, uint16_t mask)
+{
+    pack_entry *e = add(pattern, palette);
+    e->signal_mask = mask;
     invalidate();
 }
 
