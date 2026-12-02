@@ -126,14 +126,20 @@ if grep -q 'sonic-sprites-file=' "$DIR/sonic1/src/mods.c" 2>/dev/null; then
             [ -n "$ASSET" ] && curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" \
                 -H "Accept: application/octet-stream" -o "$TMP" "$ASSET" || true
         fi
-        if [ -f "$TMP" ] && [ "$(md5sum "$TMP" | cut -d' ' -f1)" = "$DEF_MD5" ]; then
+        # md5 with python3 (macOS has no md5sum; python3 is needed for the build anyway)
+        if [ -f "$TMP" ] && [ "$(python3 -c 'import hashlib,sys; print(hashlib.md5(open(sys.argv[1],"rb").read()).hexdigest())' "$TMP")" = "$DEF_MD5" ]; then
             mv "$TMP" "$DEF"; echo "up: Sonic 1 Definitive's image fetched (release $DEF_TAG)"
         else
             rm -f "$TMP"
             echo "up: Sonic 1 Definitive's sprites not available (release $DEF_TAG: needs gh logged in, or GITHUB_TOKEN)" >&2
         fi
     fi
-    [ -f "$DEF" ] && DEF_ARGS=(--mod "sonic-sprites-file=$DEF")
+    if [ -f "$DEF" ]; then
+        DEF_ARGS=(--mod "sonic-sprites-file=$DEF")
+        echo "up: Sonic's sprites from Sonic 1 Definitive ($DEF); the menu (Mods) switches them"
+    fi
+else
+    echo "up: this nativemd-internal has no Sonic 1 Definitive sprites mod (try INTERNAL=same)" >&2
 fi
 # shellcheck disable=SC2086
 exec "$W/build-up/s1-play" "$W/s1/s1built.bin" ${DEF_ARGS[@]+"${DEF_ARGS[@]}"} ${UP_ARGS:-}
