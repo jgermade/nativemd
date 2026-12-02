@@ -37,6 +37,11 @@ void     nmd_sdl_set_options(nmd_sdl *s, const nmd_option *options, size_t count
  * without its extension: next to the ROM). Not called (or NULL): no savestate items. */
 void     nmd_sdl_set_savestates(nmd_sdl *s, const char *base);
 bool     nmd_sdl_quit_requested(const nmd_sdl *s);
+/* Settings kept between runs: keys "scale", "fullscreen", "vsync", "frame-delay",
+ * "statistics", "slot" (nmd_sdl_setting_key(0..), NULL past the last), values as integers. */
+const char *nmd_sdl_setting_key(int i);
+bool     nmd_sdl_get_setting(nmd_sdl *s, const char *key, char *value, size_t size);
+bool     nmd_sdl_apply_setting(nmd_sdl *s, const char *key, const char *value);
 void     nmd_sdl_close(nmd_sdl *s);
 
 #endif

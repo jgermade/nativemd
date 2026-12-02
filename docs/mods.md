@@ -179,7 +179,7 @@ those settings between frames.
   place, transparency off / soft / normal / strong, input latency (early read), fix bugs.
   Mods off, the hooks cost nothing: check.sh unchanged.
 - Width: the engine rounds to a multiple of 16, so the `--width 424` used before was 416;
-  the option offers 416. Not yet: options saved between runs.
+  the option offers 416. Options saved between runs: docs/harness.md, "Playing" (2026-12-02).
 - Sections (the user's layout): an option's `section` names its heading; "Graphics" joins
   the host's video settings (Sonic 1: widescreen and its HUD), the rest follow under their
   own ("Mods"). The transparencies are separate options (shield, invincibility stars,

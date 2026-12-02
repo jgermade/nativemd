@@ -256,6 +256,14 @@ orders; each picture is the contract's next one, except where the game's code wr
 directly (LZ's animated art, 3.5 % of LZ's frames), which shows in the same frame as before.
 Verification keeps the contract's order (traces differ: the HINTs come after VINT).
 
+- **Options kept between runs**: `ROM-without-extension.options` next to the ROM, read at
+  start and written at exit: the game's options by value label (`option.NAME=LABEL`) and
+  the window's settings (`host.scale`, `fullscreen`, `vsync`, `frame-delay`, `statistics`,
+  `slot`, `early-display`). The command line wins: an option named by `--mod NAME[=...]`
+  (or `--width`) and `--scale`, `--fullscreen`, `--no-vsync`, `--late-display` keep what
+  they say. A saved value the game refuses in a run (e.g. a mod that needs a file not given
+  this time) is written back unchanged.
+
 ## Sound checks
 
 `--wav FILE` on `nmd-hybrid` (and a game's runner) and on `nmd-oracle` writes the sound as a

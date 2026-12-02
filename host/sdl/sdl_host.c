@@ -988,6 +988,43 @@ nmd_sdl *nmd_sdl_open(const char *title, const char *region, int scale, bool ful
     return s;
 }
 
+/* The host's settings kept between runs (play's options file). */
+static const char *const setting_keys[] = { "scale", "fullscreen", "vsync", "frame-delay", "statistics", "slot" };
+
+const char *nmd_sdl_setting_key(int i)
+{
+    return i >= 0 && i < (int)(sizeof setting_keys / sizeof *setting_keys) ? setting_keys[i] : NULL;
+}
+
+bool nmd_sdl_get_setting(nmd_sdl *s, const char *key, char *value, size_t size)
+{
+    int v;
+    if      (!strcmp(key, "scale"))       v = window_scale(s);
+    else if (!strcmp(key, "fullscreen"))  v = s->fullscreen;
+    else if (!strcmp(key, "vsync"))       v = s->vsync;
+    else if (!strcmp(key, "frame-delay")) v = s->fd_on;
+    else if (!strcmp(key, "statistics"))  v = s->hud_forced;
+    else if (!strcmp(key, "slot"))        v = s->save_slot ? s->save_slot : 1;
+    else return false;
+    snprintf(value, size, "%d", v);
+    return true;
+}
+
+bool nmd_sdl_apply_setting(nmd_sdl *s, const char *key, const char *value)
+{
+    char *end;
+    long v = strtol(value, &end, 10);
+    if (*end || end == value) return false;
+    if      (!strcmp(key, "scale"))       { if (v < 1 || v > 8) return false; if (v != window_scale(s)) set_window_scale(s, (int)v); }
+    else if (!strcmp(key, "fullscreen"))  { if ((v != 0) != s->fullscreen) toggle_fullscreen(s); }
+    else if (!strcmp(key, "vsync"))       { s->vsync = v != 0; update_vsync(s); }
+    else if (!strcmp(key, "frame-delay")) s->fd_on = v != 0;
+    else if (!strcmp(key, "statistics"))  s->hud_forced = v != 0;
+    else if (!strcmp(key, "slot"))        { if (v < 1 || v > SAVE_SLOTS) return false; s->save_slot = (int)v; }
+    else return false;
+    return true;
+}
+
 nmd_host nmd_sdl_host(nmd_sdl *s)
 {
     nmd_host h = { .user = s, .time_us = time_us, .present_frame = present, .poll_pad = poll_pad,
