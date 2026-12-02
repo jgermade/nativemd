@@ -968,7 +968,7 @@ static void draw_menu(nmd_sdl *s)
         /* the place, top centre */
         if (s->place_tex) {                             /* the game's title, top left, at its scale */
             ANIM(0.05);
-            float k = floorf((float)oh / 224.0f / 2.0f);   /* a whole scale, half the game's */
+            float k = floorf((float)oh / 224.0f * 2.0f / 3.0f);   /* a whole scale, 2/3 of the game's */
             if (k < 1) k = 1;
             SDL_FRect b = { pad, pad + dy, (float)s->place_w * k, (float)s->place_h * k };
             SDL_SetTextureAlphaMod(s->place_tex, (Uint8)(255 * an));
