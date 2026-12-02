@@ -480,6 +480,26 @@ static void epx(const lp *src, unsigned sw, unsigned w, unsigned h, lp *dst, uns
         }
 }
 
+/* Scale3x's 9 pixels for the source pixel (x, y) of one layer (as epx, factor 3). */
+static void epx3_at(const lp *src, unsigned sw, unsigned w, unsigned h, unsigned x, unsigned y, lp o[9])
+{
+    const lp *E = &src[y * sw + x];
+    const lp *B = y ? E - sw : E, *H = y + 1 < h ? E + sw : E;
+    const lp *D = x ? E - 1 : E, *F = x + 1 < w ? E + 1 : E;
+    const lp *A = y && x ? E - sw - 1 : E, *C = y && x + 1 < w ? E - sw + 1 : E;
+    const lp *G = y + 1 < h && x ? E + sw - 1 : E, *I = y + 1 < h && x + 1 < w ? E + sw + 1 : E;
+    bool c = !same(B, H) && !same(D, F);
+    o[0] = c && same(D, B) ? *D : *E;
+    o[1] = c && ((same(D, B) && !same(E, C)) || (same(B, F) && !same(E, A))) ? *B : *E;
+    o[2] = c && same(B, F) ? *F : *E;
+    o[3] = c && ((same(D, B) && !same(E, G)) || (same(D, H) && !same(E, A))) ? *D : *E;
+    o[4] = *E;
+    o[5] = c && ((same(B, F) && !same(E, I)) || (same(H, F) && !same(E, C))) ? *F : *E;
+    o[6] = c && same(D, H) ? *D : *E;
+    o[7] = c && ((same(D, H) && !same(E, I)) || (same(H, F) && !same(E, G))) ? *H : *E;
+    o[8] = c && same(H, F) ? *F : *E;
+}
+
 /* The finished picture with smoothing: soft edges at 1x, or the scaled picture. */
 static void finish(void)
 {
@@ -487,10 +507,39 @@ static void finish(void)
     if (!smoothing || NMD.cfg.no_render) return;
     unsigned width = vdp_width(), lines = vdp_active_lines();
     if (lines > NMD_FB_HEIGHT) lines = NMD_FB_HEIGHT;
-    /* soft edges: the 3x picture (below) averaged back to 1x, 3 x 3 pixels each:
-     * antialiasing by coverage of the shapes each element's own upscaling rebuilds (its
-     * outline and inner contours rounded, not blurred; elements apart). */
-    unsigned k = smoothing == 1 ? 3 : (unsigned)smoothing, hw = width * k, hh = lines * k;
+    /* soft edges: the 3x picture averaged back to 1x, 3 x 3 pixels each (antialiasing by
+     * coverage of the shapes each element's own upscaling rebuilds: outlines and inner
+     * contours rounded, not blurred; elements apart). Computed only where a layer has an
+     * edge: elsewhere the 9 pixels are the pixel itself and so is their average. */
+    if (smoothing == 1) {
+        for (unsigned y = 0; y < lines; y++) {
+            if (lay_kind[y]) continue;
+            for (unsigned x = lay_blank[y][0]; x < width - lay_blank[y][1]; x++) {
+                bool flat = true;
+                for (int l = 0; l < 4 && flat; l++) {
+                    if (!lay_used[l]) continue;
+                    const lp *E = &lay[l][y][x];
+                    if ((y && !same(E - NMD_FB_WIDTH, E)) || (y + 1 < lines && !same(E + NMD_FB_WIDTH, E)) ||
+                        (x && !same(E - 1, E)) || (x + 1 < width && !same(E + 1, E))) flat = false;
+                }
+                if (flat) continue;                     /* the 1x pixel as drawn */
+                static const lp none;
+                lp sub[4][9];
+                for (int l = 0; l < 4; l++)
+                    if (lay_used[l]) epx3_at(&lay[l][0][0], NMD_FB_WIDTH, width, lines, x, y, sub[l]);
+                unsigned sum[3] = { 0, 0, 0 };
+                for (int i = 0; i < 9; i++) {
+                    uint32_t c = compose_lp(lay_used[0] ? &sub[0][i] : &none, lay_used[1] ? &sub[1][i] : &none,
+                                            lay_used[2] ? &sub[2][i] : &none, lay_used[3] ? &sub[3][i] : &none,
+                                            lay_backdrop[y]);
+                    sum[0] += (c >> 16) & 0xFF; sum[1] += (c >> 8) & 0xFF; sum[2] += c & 0xFF;
+                }
+                nmd_fb[y * NMD_FB_WIDTH + x] = 0xFF000000u | (sum[0] / 9) << 16 | (sum[1] / 9) << 8 | sum[2] / 9;
+            }
+        }
+        return;
+    }
+    unsigned k = (unsigned)smoothing, hw = width * k, hh = lines * k;
     static lp big[NMD_FB_HEIGHT * 2 * NMD_FB_WIDTH * 2];      /* 4x: 2x, then 2x of it */
     static lp out[4][NMD_FB_HEIGHT * 4 * NMD_FB_WIDTH * 4];
     static const lp none;
@@ -521,21 +570,6 @@ static void finish(void)
         }
     }
     hi_scale = k; hi_width = hw; hi_height = hh;
-    if (smoothing == 1) {                               /* back to 1x: the soft-edged picture */
-        for (unsigned y = 0; y < lines; y++) {
-            if (lay_kind[y]) continue;
-            for (unsigned x = lay_blank[y][0]; x < width - lay_blank[y][1]; x++) {
-                unsigned sum[3] = { 0, 0, 0 };
-                for (unsigned j = 0; j < 3; j++)
-                    for (unsigned i = 0; i < 3; i++) {
-                        uint32_t c = nmd_fb_hi[(y * 3 + j) * hw + x * 3 + i];
-                        sum[0] += (c >> 16) & 0xFF; sum[1] += (c >> 8) & 0xFF; sum[2] += c & 0xFF;
-                    }
-                nmd_fb[y * NMD_FB_WIDTH + x] = 0xFF000000u | (sum[0] / 9) << 16 | (sum[1] / 9) << 8 | sum[2] / 9;
-            }
-        }
-        hi_scale = 1;
-    }
 }
 
 void nmd_render_finish(void) { finish(); }
