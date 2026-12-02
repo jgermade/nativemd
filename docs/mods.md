@@ -242,3 +242,10 @@ games' animation scripts). Engine-wise nothing new: the client swaps the tiles i
 into Sonic's buffer and the pieces BuildSprites reads (from its own data, off the bus),
 and optionally Sonic's palette. A general pattern for "another game's character": art
 and mappings read from a file the player owns, mapped onto the original frame numbers.
+
+A second source (2026-12-02): "(Kinda) Toei Sonic Sprites (V.2)" by **Welber13 (Dashboy)**,
+a sprite sheet (free to use, with credit). The client's `sprite_sheet_pack.py` turns the
+player's PNG into Sonic 1's tiles and mappings for its 88 frames (the slope and wall sets
+turned RotSprite-like from the upright ones; frames with no counterpart keep Sonic 1's);
+the option's value "TOEI style (sprites by Welber13)" shows them. `make up` fetches both
+images (release assets of nativemd-internal), never part of either repository.

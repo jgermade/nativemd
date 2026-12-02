@@ -141,5 +141,39 @@ if grep -q 'sonic-sprites-file=' "$DIR/sonic1/src/mods.c" 2>/dev/null; then
 else
     echo "up: this nativemd-internal has no Sonic 1 Definitive sprites mod (try INTERNAL=same)" >&2
 fi
+# The TOEI-style sheet ("(Kinda) Toei Sonic Sprites (V.2)" by Welber13 (Dashboy), free to use
+# with credit): its PNG, a release asset of nativemd-internal (tag toei-sonic1-v2), fetched
+# once like the Definitive's and packed by the client's sprite_sheet_pack.py for its mod.
+TOEI_TAG=toei-sonic1-v2
+TOEI_MD5=f3fc3af226bcad30620609ab003cabdb
+TOEI_PNG="$W/s1/toei-sheet.png"
+TOEI_PACK="$W/s1/toei-sheet.bin"
+if [ -f "$DIR/sonic1/scripts/sprite_sheet_pack.py" ]; then
+    if [ ! -f "$TOEI_PNG" ]; then
+        TMP="$TOEI_PNG.part"; rm -f "$TMP"
+        OWNER_REPO=$(echo "$REPO" | sed -E 's#^(https://github.com/|git@github.com:)##; s#\.git$##')
+        if command -v gh > /dev/null && gh release download "$TOEI_TAG" -R "$OWNER_REPO" -p '*.png' -O "$TMP" 2> /dev/null; then :
+        elif [ -n "${GITHUB_TOKEN:-}" ]; then
+            ASSET=$(curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" \
+                    "https://api.github.com/repos/$OWNER_REPO/releases/tags/$TOEI_TAG" |
+                    python3 -c 'import json,sys; print(json.load(sys.stdin)["assets"][0]["url"])' 2> /dev/null || true)
+            [ -n "$ASSET" ] && curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" \
+                -H "Accept: application/octet-stream" -o "$TMP" "$ASSET" || true
+        fi
+        if [ -f "$TMP" ] && [ "$(python3 -c 'import hashlib,sys; print(hashlib.md5(open(sys.argv[1],"rb").read()).hexdigest())' "$TMP")" = "$TOEI_MD5" ]; then
+            mv "$TMP" "$TOEI_PNG"; echo "up: the TOEI sheet fetched (release $TOEI_TAG)"
+        else
+            rm -f "$TMP"; echo "up: the TOEI sheet not available (release $TOEI_TAG: needs gh logged in, or GITHUB_TOKEN)" >&2
+        fi
+    fi
+    if [ -f "$TOEI_PNG" ] && { [ ! -f "$TOEI_PACK" ] || [ "$DIR/sonic1/scripts/sprite_sheet_pack.py" -nt "$TOEI_PACK" ]; }; then
+        python3 -I "$DIR/sonic1/scripts/sprite_sheet_pack.py" "$TOEI_PNG" "$W/s1/s1built.bin" "$TOEI_PACK" > /dev/null ||
+            rm -f "$TOEI_PACK"
+    fi
+    if [ -f "$TOEI_PACK" ]; then
+        DEF_ARGS+=(--mod "sonic-sprites-toei=$TOEI_PACK")
+        echo "up: TOEI-style sprites by Welber13 ready; the menu (Mods, Sonic's sprites) chooses them"
+    fi
+fi
 # shellcheck disable=SC2086
 exec "$W/build-up/s1-play" "$W/s1/s1built.bin" ${DEF_ARGS[@]+"${DEF_ARGS[@]}"} ${UP_ARGS:-}
