@@ -16,6 +16,8 @@
  *   --native      no oracle: the engine alone, an address without C is fatal
  *   --rom-writes  ignore (default; traced and reported at the end) or fatal
  *   --screenshot  N:FILE.png: the picture after N frames (repeatable)
+ *   --redrawn N:FILE  after frame N's --set options, the picture drawn again from the VDP's
+ *                 state (nmd_render_again) as the play host's menu shows a change, to FILE
  *   --set NAME=VALUE@N: the game's option NAME (nmd_game.options) set to the value labelled
  *                 VALUE (or its index) after frame N, as the play host's menu would: between
  *                 frames (repeatable)
@@ -50,6 +52,8 @@ static void (*null_present)(void *, uint64_t, const uint32_t *, int, int);
 #define MAX_SETS 32
 static struct { uint64_t frame; const nmd_option *opt; int value; } sets[MAX_SETS];
 static int nsets;
+static struct { uint64_t frame; const char *path; } redrawn[MAX_SHOTS];
+static int nredrawn;
 #define MAX_SAVESTATES 32
 static struct { uint64_t frame; const char *path; bool load; } savestates[MAX_SAVESTATES];
 static int nsavestates, savestate_failures;
@@ -114,6 +118,14 @@ static void present(void *user, uint64_t frame, const uint32_t *argb, int width,
             fprintf(stderr, "nmd-hybrid: cannot write %s\n", shots[i].path);
     for (int i = 0; i < nsets; i++)
         if (sets[i].frame == frame + 1 && sets[i].opt->set) sets[i].opt->set(sets[i].value);
+    for (int i = 0; i < nredrawn; i++)                  /* --redrawn: as the menu shows a change */
+        if (redrawn[i].frame == frame + 1) {
+            nmd_render_again();
+            int w, h;
+            const uint32_t *fb = nmd_framebuffer(&w, &h);
+            if (!nmd_png_write(redrawn[i].path, fb, w, h, NMD_FB_STRIDE))
+                fprintf(stderr, "nmd-hybrid: cannot write %s\n", redrawn[i].path);
+        }
     do_savestates(frame + 1);
 }
 
@@ -171,6 +183,14 @@ int nmd_hybrid_main(int argc, char **argv, const nmd_game *game)
                 fprintf(stderr, "nmd-hybrid: bad %s '%s' (N:FILE)\n", a, v);
                 return 2;
             }
+            i++;
+        }
+        else if (!strcmp(a, "--redrawn") && v) {
+            char *colon = strchr(v, ':');
+            if (!colon || nredrawn == MAX_SHOTS) { fprintf(stderr, "nmd-hybrid: bad --redrawn '%s' (N:FILE)\n", v); return 2; }
+            redrawn[nredrawn].frame = strtoull(v, NULL, 10);
+            redrawn[nredrawn].path = colon + 1;
+            nredrawn++;
             i++;
         }
         else if (!strcmp(a, "--screenshot") && v) {
@@ -231,7 +251,7 @@ int nmd_hybrid_main(int argc, char **argv, const nmd_game *game)
     nmd_null_host host = { .script = { pads[0], pads[1] }, .script_len = { npads, npads } };
     nmd_config cfg = { .video = video, .overseas = overseas, .host = nmd_null_host_make(&host), .rom_writes = rom_writes,
                        .early_display = early, .width = width,
-                       .no_render = nshots == 0 && !frame_hashes };   /* draw only for pictures */
+                       .no_render = nshots == 0 && nredrawn == 0 && !frame_hashes };   /* draw only for pictures */
     if (wav_path && !nmd_null_host_wav_open(&host, &cfg.host, wav_path)) { perror(wav_path); return 2; }
     null_present = cfg.host.present_frame;
     cfg.host.present_frame = present;
