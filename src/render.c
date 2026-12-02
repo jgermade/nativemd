@@ -463,25 +463,29 @@ static void epx(const lp *src, unsigned sw, unsigned w, unsigned h, lp *dst, uns
                     for (unsigned i = 0; i < f; i++) o[j * dw + i] = *E;
                 continue;
             }
+            const lp *A = y && x ? E - sw - 1 : E, *C = y && x + 1 < w ? E - sw + 1 : E;
+            const lp *G = y + 1 < h && x ? E + sw - 1 : E, *I = y + 1 < h && x + 1 < w ? E + sw + 1 : E;
+            bool c = !same(B, H) && !same(D, F);
+            /* A corner rounded only where it is one: the two sides alike and the diagonal
+             * pixel not E's (a crossing of regions, as a checkerboard's corners, stays square;
+             * so does a thin diagonal connection). */
+            bool dB = same(D, B) && !same(E, A), bF = same(B, F) && !same(E, C);
+            bool dH = same(D, H) && !same(E, G), hF = same(H, F) && !same(E, I);
             if (f == 2) {
-                bool c = !same(B, H) && !same(D, F);
-                o[0]      = c && same(D, B) ? *D : *E;
-                o[1]      = c && same(B, F) ? *F : *E;
-                o[dw]     = c && same(D, H) ? *D : *E;
-                o[dw + 1] = c && same(H, F) ? *F : *E;
+                o[0]      = c && dB ? *D : *E;
+                o[1]      = c && bF ? *F : *E;
+                o[dw]     = c && dH ? *D : *E;
+                o[dw + 1] = c && hF ? *F : *E;
             } else {                                    /* Scale3x (AdvMAME3x) */
-                const lp *A = y && x ? E - sw - 1 : E, *C = y && x + 1 < w ? E - sw + 1 : E;
-                const lp *G = y + 1 < h && x ? E + sw - 1 : E, *I = y + 1 < h && x + 1 < w ? E + sw + 1 : E;
-                bool c = !same(B, H) && !same(D, F);
-                o[0]          = c && same(D, B) ? *D : *E;
-                o[1]          = c && ((same(D, B) && !same(E, C)) || (same(B, F) && !same(E, A))) ? *B : *E;
-                o[2]          = c && same(B, F) ? *F : *E;
-                o[dw]         = c && ((same(D, B) && !same(E, G)) || (same(D, H) && !same(E, A))) ? *D : *E;
+                o[0]          = c && dB ? *D : *E;
+                o[1]          = c && ((dB && !same(E, C)) || (bF && !same(E, A))) ? *B : *E;
+                o[2]          = c && bF ? *F : *E;
+                o[dw]         = c && ((dB && !same(E, G)) || (dH && !same(E, A))) ? *D : *E;
                 o[dw + 1]     = *E;
-                o[dw + 2]     = c && ((same(B, F) && !same(E, I)) || (same(H, F) && !same(E, C))) ? *F : *E;
-                o[2 * dw]     = c && same(D, H) ? *D : *E;
-                o[2 * dw + 1] = c && ((same(D, H) && !same(E, I)) || (same(H, F) && !same(E, G))) ? *H : *E;
-                o[2 * dw + 2] = c && same(H, F) ? *F : *E;
+                o[dw + 2]     = c && ((bF && !same(E, I)) || (hF && !same(E, C))) ? *F : *E;
+                o[2 * dw]     = c && dH ? *D : *E;
+                o[2 * dw + 1] = c && ((dH && !same(E, I)) || (hF && !same(E, G))) ? *H : *E;
+                o[2 * dw + 2] = c && hF ? *F : *E;
             }
         }
 }
@@ -495,15 +499,17 @@ static void epx3_at(const lp *src, unsigned sw, unsigned w, unsigned h, unsigned
     const lp *A = y && x ? E - sw - 1 : E, *C = y && x + 1 < w ? E - sw + 1 : E;
     const lp *G = y + 1 < h && x ? E + sw - 1 : E, *I = y + 1 < h && x + 1 < w ? E + sw + 1 : E;
     bool c = !same(B, H) && !same(D, F);
-    o[0] = c && same(D, B) ? *D : *E;
-    o[1] = c && ((same(D, B) && !same(E, C)) || (same(B, F) && !same(E, A))) ? *B : *E;
-    o[2] = c && same(B, F) ? *F : *E;
-    o[3] = c && ((same(D, B) && !same(E, G)) || (same(D, H) && !same(E, A))) ? *D : *E;
+    bool dB = same(D, B) && !same(E, A), bF = same(B, F) && !same(E, C);   /* as epx: crossings */
+    bool dH = same(D, H) && !same(E, G), hF = same(H, F) && !same(E, I);   /* stay square */
+    o[0] = c && dB ? *D : *E;
+    o[1] = c && ((dB && !same(E, C)) || (bF && !same(E, A))) ? *B : *E;
+    o[2] = c && bF ? *F : *E;
+    o[3] = c && ((dB && !same(E, G)) || (dH && !same(E, A))) ? *D : *E;
     o[4] = *E;
-    o[5] = c && ((same(B, F) && !same(E, I)) || (same(H, F) && !same(E, C))) ? *F : *E;
-    o[6] = c && same(D, H) ? *D : *E;
-    o[7] = c && ((same(D, H) && !same(E, I)) || (same(H, F) && !same(E, G))) ? *H : *E;
-    o[8] = c && same(H, F) ? *F : *E;
+    o[5] = c && ((bF && !same(E, I)) || (hF && !same(E, C))) ? *F : *E;
+    o[6] = c && dH ? *D : *E;
+    o[7] = c && ((dH && !same(E, I)) || (hF && !same(E, G))) ? *H : *E;
+    o[8] = c && hF ? *F : *E;
 }
 
 /* The finished picture with smoothing: soft edges at 1x, or the scaled picture. */
