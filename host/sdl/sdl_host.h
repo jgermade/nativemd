@@ -39,7 +39,7 @@ void     nmd_sdl_set_savestates(nmd_sdl *s, const char *base);
 /* The game's place for a slot's caption (nmd_game.place); NULL: none. */
 void     nmd_sdl_set_place(nmd_sdl *s, void (*place)(char *out, size_t size));
 /* The place as the game draws it (nmd_game.place_image); NULL: the text. */
-void     nmd_sdl_set_place_image(nmd_sdl *s, bool (*place_image)(uint32_t *argb, int max_w, int max_h, int *w, int *h));
+void     nmd_sdl_set_place_image(nmd_sdl *s, bool (*place_image)(uint32_t *argb, int max_w, int max_h, int *w, int *h, int *text_y, int *text_h));
 /* The counters saved with each slot (nmd_game.counters); NULL: none. */
 void     nmd_sdl_set_counters(nmd_sdl *s, int (*counters)(nmd_counter *out, int max));
 /* The game's status image for the menu's top right (nmd_game.status_image); NULL: none. */

@@ -141,14 +141,14 @@ struct nmd_sdl {
     char                save_msg[224];       /* the last save / load's outcome */
     uint64_t            save_msg_until;      /* while playing: shown until (performance counter) */
     void              (*place)(char *out, size_t size);   /* the game's place (nmd_sdl_set_place) */
-    bool              (*place_image)(uint32_t *argb, int max_w, int max_h, int *w, int *h);
+    bool              (*place_image)(uint32_t *argb, int max_w, int max_h, int *w, int *h, int *text_y, int *text_h);
     SDL_Texture        *place_tex;           /* the place as the game draws it, read when the menu opens */
     int               (*counters)(nmd_counter *out, int max);   /* nmd_sdl_set_counters */
     SDL_Texture        *slot_icon[SAVE_SLOTS_MAX + 1][2];   /* each slot's counters: icon, value */
     int                 slot_icon_w[SAVE_SLOTS_MAX + 1][2], slot_icon_h[SAVE_SLOTS_MAX + 1][2];
     int                 slot_value[SAVE_SLOTS_MAX + 1][2], slot_counters[SAVE_SLOTS_MAX + 1];
     bool                slot_used[SAVE_SLOTS_MAX + 1];   /* a save there (with or without its .thumb) */
-    int                 place_w, place_h;
+    int                 place_w, place_h, place_text_y, place_text_h;
     SDL_Texture        *slot_tex[SAVE_SLOTS_MAX + 1];      /* each slot's picture (its .thumb), or NULL */
     char                slot_name[SAVE_SLOTS_MAX + 1][64];  /* each slot's place, "" if none */
     bool                slots_read;          /* slot_tex / slot_name read since the menu opened */
@@ -745,11 +745,20 @@ static void menu_open(nmd_sdl *s)
             s->status_h = h;
         }
     }
-    if (s->place_image && s->place_image(img, 320, 160, &w, &h)) {   /* the game's own title */
-        s->place_tex = SDL_CreateTexture(s->renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, w, h);
+    int ty = 0, th = 0;
+    if (s->place_image && s->place_image(img, 320, 160, &w, &h, &ty, &th)) {   /* the game's own title */
+        s->place_text_y = ty;
+        s->place_text_h = th;
+        /* 4x with whole pixels, then drawn at any size with linear filtering: a scale
+         * between whole ones (1.5x) without uneven pixels */
+        static uint32_t big[320 * 4 * 160 * 4];
+        for (int y = 0; y < h * 4; y++)
+            for (int x = 0; x < w * 4; x++) big[y * w * 4 + x] = img[(y / 4) * w + x / 4];
+        s->place_tex = SDL_CreateTexture(s->renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, w * 4, h * 4);
         if (s->place_tex) {
-            SDL_UpdateTexture(s->place_tex, NULL, img, w * 4);
+            SDL_UpdateTexture(s->place_tex, NULL, big, w * 16);
             SDL_SetTextureBlendMode(s->place_tex, SDL_BLENDMODE_BLEND);
+            SDL_SetTextureScaleMode(s->place_tex, SDL_ScaleModeLinear);
             s->place_w = w;
             s->place_h = h;
         }
@@ -968,9 +977,16 @@ static void draw_menu(nmd_sdl *s)
         /* the place, top centre */
         if (s->place_tex) {                             /* the game's title, top left, at its scale */
             ANIM(0.05);
-            float k = floorf((float)oh / 224.0f * 2.0f / 3.0f);   /* a whole scale, 2/3 of the game's */
-            if (k < 1) k = 1;
-            SDL_FRect b = { pad, pad + dy, (float)s->place_w * k, (float)s->place_h * k };
+            /* its main text as tall as the status at the right (drawn at the game's whole
+             * scale), their tops level; else half the game's scale */
+            float k = (float)oh / 224.0f / 2.0f, top = pad;
+            if (s->status_tex && s->place_text_h > 0) {
+                float ks = floorf((float)oh / 224.0f + 0.5f);
+                if (ks < 1) ks = 1;
+                k = (float)s->status_h * ks / (float)s->place_text_h;
+                top = pad - (float)s->place_text_y * k;
+            }
+            SDL_FRect b = { pad, top + dy, (float)s->place_w * k, (float)s->place_h * k };
             SDL_SetTextureAlphaMod(s->place_tex, (Uint8)(255 * an));
             SDL_RenderCopyF(r, s->place_tex, NULL, &b);
         } else if (s->place) {
@@ -1804,7 +1820,7 @@ void nmd_sdl_set_status_image(nmd_sdl *s, bool (*status_image)(uint32_t *argb, i
 {
     s->status_image = status_image;
 }
-void nmd_sdl_set_place_image(nmd_sdl *s, bool (*place_image)(uint32_t *argb, int max_w, int max_h, int *w, int *h))
+void nmd_sdl_set_place_image(nmd_sdl *s, bool (*place_image)(uint32_t *argb, int max_w, int max_h, int *w, int *h, int *text_y, int *text_h))
 {
     s->place_image = place_image;
 }

@@ -142,8 +142,9 @@ typedef struct nmd_game {
     void             (*place)(char *out, size_t size);
     /* The place drawn the game's own way (Sonic 1: its title card), for the host's menu:
      * 0xAARRGGBB pixels at the console's resolution, at most max_w x max_h, its size in *w,
-     * *h; false: none (the host writes the place). Reads only. */
-    bool             (*place_image)(uint32_t *argb, int max_w, int max_h, int *w, int *h);
+     * *h, and the rows of its main text (*text_y, *text_h: the host sizes it by them);
+     * false: none (the host writes the place). Reads only. */
+    bool             (*place_image)(uint32_t *argb, int max_w, int max_h, int *w, int *h, int *text_y, int *text_h);
     /* Counters shown with a savestate slot (Sonic 1: lives, continues): up to max, each an
      * icon (0xAARRGGBB, at most 16 x 24, the console's pixels) and a value; returns how many.
      * Reads only; NULL: none. */
