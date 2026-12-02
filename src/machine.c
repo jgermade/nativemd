@@ -322,6 +322,7 @@ static void run_one_frame(void)
     z80_run_frame();
     sound_end_frame();
 
+    nmd_render_finish();                                /* smoothing (render.c), if on */
     const nmd_host *h = &NMD.cfg.host;
     if (h->present_frame) {
         int width, lines;
@@ -400,9 +401,14 @@ uint8_t  *nmd_ram(void)       { return NMD.ram; }
 
 const uint32_t *nmd_framebuffer(int *width, int *height)
 {
-    if (width) *width = (int)vdp_width();
-    if (height) *height = (int)vdp_active_lines();
-    return nmd_fb;
+    return render_picture(width, height, NULL);
+}
+
+unsigned nmd_framebuffer_stride(void)
+{
+    unsigned stride;
+    render_picture(NULL, NULL, &stride);
+    return stride;
 }
 uint8_t  *nmd_vram(void)      { return NMD.vdp.vram; }
 uint16_t *nmd_cram(void)      { return NMD.vdp.cram; }

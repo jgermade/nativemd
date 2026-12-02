@@ -130,6 +130,20 @@ const uint8_t *nmd_rom(size_t *size);
 #define NMD_FB_STRIDE 424
 #define NMD_WIDTH_MAX 424
 const uint32_t *nmd_framebuffer(int *width, int *height);
+/* The picture's row stride in pixels: NMD_FB_STRIDE, or with a smoothing scale its width. */
+unsigned nmd_framebuffer_stride(void);
+/*
+ * Smoothing (a picture option, not the VDP; render.c): 0 off (the VDP's picture), 1 soft
+ * edges (each element's outline partly transparent over what is behind it), 2-4 the picture
+ * at that scale, each element (plane B, plane A, the window, each sprite) scaled on its own
+ * with EPX (Scale2x / 3x) so outlines never blend between elements. Between frames; from the
+ * next frame (or nmd_render_again). nmd_framebuffer then gives the scaled picture
+ * (nmd_get_render_scale x the console's size). Not machine state.
+ */
+void     nmd_set_smoothing(int mode);
+int      nmd_get_smoothing(void);
+unsigned nmd_get_render_scale(void);
+void     nmd_render_finish(void);   /* the engine calls it after each frame's display */
 /*
  * A wide picture's ends (a mod; docs/mods.md): the picture's first `left` and last `right`
  * pixels are black, for the parts of the sides past a level's ends, where the planes hold

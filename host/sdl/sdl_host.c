@@ -32,7 +32,7 @@
  *
  * The menu (Esc, or a controller's Back): the game holds while it is open, the picture
  * dimmed behind it. Graphics (window size, fullscreen, VSync, frame delay, early display,
- * the statistics panel, and the game's options in section "Graphics", e.g. widescreen) and
+ * smoothing (nmd_set_smoothing), the statistics panel, and the game's options in section "Graphics", e.g. widescreen) and
  * the game's other options under their sections (nmd_game.options: its mods), changed at once
  * (an option's note says when one waits, e.g. for the next level); Quit. Up / Down choose,
  * Left / Right change; Enter / A on an option shows it alone in a bar at the bottom (the
@@ -64,7 +64,8 @@ struct nmd_sdl {
     SDL_Renderer       *renderer;
     SDL_Texture        *texture;
     SDL_GameController *pad;
-    int                 tex_w, tex_h;
+    int                 tex_w, tex_h;    /* the picture at the console's size (logical) */
+    int                 tx_w, tx_h;      /* the texture's (the picture as given: x a smoothing scale) */
     double              frame_s;     /* seconds per frame */
     uint64_t            next;        /* performance counter of the next frame */
     bool                quit, paused, fullscreen;
@@ -266,7 +267,7 @@ static void open_first_pad(nmd_sdl *s)
 
 /* ---- The menu ------------------------------------------------------------------------ */
 enum { M_CONTINUE, M_SCALE, M_FULLSCREEN, M_VSYNC, M_DELAY, M_EARLY, M_STATS, M_OPTION, M_QUIT, M_HEADER,
-       M_SAVE, M_LOAD };
+       M_SAVE, M_LOAD, M_SMOOTH };
 #define SAVE_SLOTS 5
 typedef struct { int kind, option; const char *text; } menu_item;
 
@@ -284,8 +285,8 @@ static int menu_items(const nmd_sdl *s, menu_item *it)
         it[n++] = (menu_item){ M_LOAD, -1, NULL };
     }
     it[n++] = (menu_item){ M_HEADER, -1, "Graphics" };
-    static const int video[] = { M_SCALE, M_FULLSCREEN, M_VSYNC, M_DELAY, M_EARLY, M_STATS };
-    for (int i = 0; i < 6; i++) it[n++] = (menu_item){ video[i], -1, NULL };
+    static const int video[] = { M_SCALE, M_FULLSCREEN, M_VSYNC, M_DELAY, M_EARLY, M_SMOOTH, M_STATS };
+    for (int i = 0; i < 7; i++) it[n++] = (menu_item){ video[i], -1, NULL };
     for (int i = 0; i < s->option_count; i++)
         if (!strcmp(option_section(&s->options[i]), "Graphics")) it[n++] = (menu_item){ M_OPTION, i, NULL };
     for (int i = 0; i < s->option_count; i++) {
@@ -388,6 +389,12 @@ static int menu_text(const nmd_sdl *s, menu_item m, const char **label, char *va
         return 2;
     case M_EARLY:      *label = "Early display"; snprintf(value, vsize, "%s", off_on[nmd_get_early_display()]); return 2;
     case M_STATS:      *label = "Statistics";  snprintf(value, vsize, "%s", off_on[s->hud_forced]); return 2;
+    case M_SMOOTH: {
+        static const char *const names[] = { "off", "soft edges", "smooth 2x", "smooth 3x", "smooth 4x" };
+        *label = "Smoothing";
+        snprintf(value, vsize, "%s", names[nmd_get_smoothing()]);
+        return 5;
+    }
     default: {
         const nmd_option *o = &s->options[m.option];
         int v = o->get ? o->get() : 0, count = o->count > 0 ? o->count : 2;
@@ -416,6 +423,7 @@ static void menu_change(nmd_sdl *s, menu_item m, int dir)
     case M_DELAY:      s->fd_on = !s->fd_on; break;
     case M_EARLY:      nmd_set_early_display(!nmd_get_early_display()); break;
     case M_STATS:      s->hud_forced = !s->hud_forced; break;
+    case M_SMOOTH:     nmd_set_smoothing(((nmd_get_smoothing() + dir) % 5 + 5) % 5); break;
     case M_SAVE: case M_LOAD:
         s->save_slot = (s->save_slot - 1 + dir + SAVE_SLOTS) % SAVE_SLOTS + 1;
         s->save_msg[0] = 0;
@@ -695,23 +703,32 @@ static void draw(nmd_sdl *s, const uint32_t *argb, int width, int height)
 {
     unsigned fit = fit_width(s);
     nmd_set_fit_width(fit);
-    if (width != s->tex_w || height != s->tex_h) {
+    /* width x height: the picture as given (a smoothing scale k makes it k times the
+     * console's); tex_w x tex_h: the console's size (the logical size, the menu's). */
+    int k = (int)nmd_get_render_scale();
+    if (k < 1) k = 1;
+    int w1 = width / k, h1 = height / k;
+    if (width != s->tx_w || height != s->tx_h) {
         if (s->texture) SDL_DestroyTexture(s->texture);
         s->texture = SDL_CreateTexture(s->renderer, SDL_PIXELFORMAT_ARGB8888,
                                        SDL_TEXTUREACCESS_STREAMING, width, height);
-        int k = s->tex_w ? window_scale(s) : 0;          /* a new width (widescreen): the same scale */
-        bool wider = s->tex_w && (width > 320 ? width : 320) != (s->tex_w > 320 ? s->tex_w : 320) &&
-                     (unsigned)(width > 320 ? width : 320) != fit;   /* not when it follows the window */
-        s->tex_w = width;
-        s->tex_h = height;
-        if (wider && k) set_window_scale(s, k);
-        SDL_RenderSetLogicalSize(s->renderer, width > 320 ? width : 320, height);   /* H32 stretched to 320 */
+        s->tx_w = width;
+        s->tx_h = height;
+    }
+    if (w1 != s->tex_w || h1 != s->tex_h) {
+        int ks = s->tex_w ? window_scale(s) : 0;         /* a new width (widescreen): the same scale */
+        bool wider = s->tex_w && (w1 > 320 ? w1 : 320) != (s->tex_w > 320 ? s->tex_w : 320) &&
+                     (unsigned)(w1 > 320 ? w1 : 320) != fit;   /* not when it follows the window */
+        s->tex_w = w1;
+        s->tex_h = h1;
+        if (wider && ks) set_window_scale(s, ks);
+        SDL_RenderSetLogicalSize(s->renderer, w1 > 320 ? w1 : 320, h1);   /* H32 stretched to 320 */
     }
     uint64_t t0 = SDL_GetPerformanceCounter();
-    SDL_UpdateTexture(s->texture, NULL, argb, NMD_FB_STRIDE * (int)sizeof *argb);
+    SDL_UpdateTexture(s->texture, NULL, argb, (int)(nmd_framebuffer_stride() * sizeof *argb));
     SDL_RenderClear(s->renderer);
-    int lw = width > 320 ? width : 320;
-    SDL_Rect src = { 0, 0, width, height }, dst = { 0, 0, lw, height };
+    int lw = w1 > 320 ? w1 : 320;
+    SDL_Rect src = { 0, 0, width, height }, dst = { 0, 0, lw, h1 };
     SDL_RenderCopy(s->renderer, s->texture, &src, &dst);
     if (hud_on()) draw_hud(s);                          /* Caps Lock on: the HUD */
     if (s->menu_open) draw_menu(s);
@@ -989,7 +1006,8 @@ nmd_sdl *nmd_sdl_open(const char *title, const char *region, int scale, bool ful
 }
 
 /* The host's settings kept between runs (play's options file). */
-static const char *const setting_keys[] = { "scale", "fullscreen", "vsync", "frame-delay", "statistics", "slot" };
+static const char *const setting_keys[] = { "scale", "fullscreen", "vsync", "frame-delay", "statistics", "slot",
+                                            "smoothing" };
 
 const char *nmd_sdl_setting_key(int i)
 {
@@ -1005,6 +1023,7 @@ bool nmd_sdl_get_setting(nmd_sdl *s, const char *key, char *value, size_t size)
     else if (!strcmp(key, "frame-delay")) v = s->fd_on;
     else if (!strcmp(key, "statistics"))  v = s->hud_forced;
     else if (!strcmp(key, "slot"))        v = s->save_slot ? s->save_slot : 1;
+    else if (!strcmp(key, "smoothing"))   v = nmd_get_smoothing();
     else return false;
     snprintf(value, size, "%d", v);
     return true;
@@ -1021,6 +1040,7 @@ bool nmd_sdl_apply_setting(nmd_sdl *s, const char *key, const char *value)
     else if (!strcmp(key, "frame-delay")) s->fd_on = v != 0;
     else if (!strcmp(key, "statistics"))  s->hud_forced = v != 0;
     else if (!strcmp(key, "slot"))        { if (v < 1 || v > SAVE_SLOTS) return false; s->save_slot = (int)v; }
+    else if (!strcmp(key, "smoothing"))   { if (v < 0 || v > 4) return false; nmd_set_smoothing((int)v); }
     else return false;
     return true;
 }

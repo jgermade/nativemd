@@ -41,7 +41,10 @@ static unsigned wide_off(unsigned width) { return width > 320 ? (width - 320) / 
 /* One layer's pixel: palette index (0-63, 0 in a line = transparent) and priority; with an
  * art pack also its transparency (255 - alpha; 0 = opaque) and a replacement colour
  * (0xFFRRGGBB; 0 = CRAM's colour of col). */
-typedef struct { uint8_t col, pri, tr, fx; uint32_t argb; } px;   /* fx: an hblend tile */
+typedef struct { uint8_t col, pri, tr, fx; uint32_t argb; uint8_t id; } px;   /* fx: an hblend tile */
+static int smoothing;                                   /* nmd_set_smoothing: 0 off, 1 soft edges, 2-4 scale */
+/* id: the element the pixel is from (smoothing, below): 1 plane B, 2 plane A, 3 the window,
+ * 4 + n the sprite table's entry n. */
 
 /* A tile pixel through the art pack's entry (pack.c): row / col of the stored tile. */
 /* A plane cell's place, for a pattern's variants (pack.c hashes it). */
@@ -50,7 +53,7 @@ static unsigned cell_place(unsigned cx, unsigned cy, unsigned which) { return (c
 static px pack_pixel(const pack_entry *e, uint8_t pal, uint8_t p, uint8_t pri, unsigned row, unsigned col,
                      unsigned layer, unsigned place, int ax, int ay)   /* place: cell_place; (ax, ay): plane pixel or -1 */
 {
-    px r = { 0, pri, 0, (uint8_t)((pack_entry_hblend(e) & layer) != 0), 0 };
+    px r = { 0, pri, 0, (uint8_t)((pack_entry_hblend(e) & layer) != 0), 0, 0 };
     unsigned alpha;
     if (pack_entry_has_image(e)) {
         alpha = pack_entry_alpha(e, 0);
@@ -112,7 +115,7 @@ static px cell_pixel(uint16_t name, unsigned x, unsigned y)
         const pack_entry *e = pack_lookup(name & 0x7FF, (name >> 13) & 3, (name >> 11) & 3);
         if (e) return pack_pixel(e, (uint8_t)(((name >> 13) & 3) * 16), p, (uint8_t)(name >> 15), row, col, NMD_PACK_WINDOW, 0, -1, -1);
     }
-    px r = { (uint8_t)(p ? ((name >> 13) & 3) * 16 + p : 0), (uint8_t)(name >> 15), 0, 0, 0 };
+    px r = { (uint8_t)(p ? ((name >> 13) & 3) * 16 + p : 0), (uint8_t)(name >> 15), 0, 0, 0, 0 };
     return r;
 }
 
@@ -159,12 +162,14 @@ static void draw_plane(unsigned line, int which, px *out, unsigned width)
             uint8_t b = pat[c >> 1], p = (c & 1) ? (b & 0x0F) : (b >> 4);
             if (e) { out[x] = pack_pixel(e, pal, p, pri, row, c, which ? NMD_PACK_PLANE_B : NMD_PACK_PLANE_A,
                                        cell_place(pxl >> 3, pyl >> 3, (unsigned)which),
-                                       (int)((pxl + k) & wmask), (int)pyl); continue; }
+                                       (int)((pxl + k) & wmask), (int)pyl);
+                     out[x].id = (uint8_t)(which ? 1 : 2); continue; }
             out[x].col = p ? (uint8_t)(pal + p) : 0;
             out[x].pri = pri;
             out[x].tr = 0;
             out[x].fx = 0;
             out[x].argb = 0;
+            out[x].id = (uint8_t)(which ? 1 : 2);
         }
     }
 }
@@ -188,12 +193,14 @@ static void draw_window(unsigned line, px *a, unsigned width)
             unsigned row = (name & 0x1000) ? 15 - (vl & 15) : (vl & 15);
             unsigned col = (name & 0x0800) ? 7 - (wx & 7) : (wx & 7);
             uint8_t p = pattern_pixel_im2(name & 0x3FF, row, col);
-            px r = { (uint8_t)(p ? ((name >> 13) & 3) * 16 + p : 0), (uint8_t)(name >> 15), 0, 0, 0 };
+            px r = { (uint8_t)(p ? ((name >> 13) & 3) * 16 + p : 0), (uint8_t)(name >> 15), 0, 0, 0, 0 };
+            r.id = 3;
             a[x] = r;
             continue;
         }
         uint16_t name = be16(V.vram + ((base + ((line >> 3) * w + (wx >> 3)) * 2) & 0xFFFF));
         a[x] = cell_pixel(name, wx, line);
+        a[x].id = 3;
     }
 }
 
@@ -218,6 +225,31 @@ static void draw_sprites(unsigned line, px *out, px *under, unsigned width)
     unsigned vline = il ? line * 2 : line, ch = il ? 16 : 8;
     bool nonzero_x = false, masked = false, pack = nmd_pack_active() && !il;
     memset(out, 0, width * sizeof *out);
+    /* Smoothing's elements: an object's pieces are consecutive in the link order and touch or
+     * overlap, with the same palette line; such a run is one element (its seams not
+     * outlines). group[entry] = the element's first entry. */
+    static uint8_t group[128];
+    if (smoothing) {
+        unsigned gi = 0, prev = 0;
+        int px0 = 0, py0 = 0, px1 = -1, py1 = -1, ppal = -1;
+        for (unsigned k = 0; k < max_total; k++) {
+            const uint8_t *e = V.vram + ((sat + gi * 8) & 0xFFFF);
+            int ex = (int)(be16(e + 6) & 0x1FF), ey = (int)(be16(e) & 0x3FF);
+            int ew = (((e[2] >> 2) & 3) + 1) * 8, eh = ((e[2] & 3) + 1) * (il ? 16 : 8), pal = (e[4] >> 5) & 3;
+            bool touch = k && pal == ppal && ex <= px1 + 1 && ex + ew >= px0 - 1 && ey <= py1 + 1 && ey + eh >= py0 - 1;
+            group[gi & 127] = touch ? group[prev & 127] : (uint8_t)gi;
+            if (touch) {                                /* the run's box grows */
+                if (ex < px0) px0 = ex;
+                if (ey < py0) py0 = ey;
+                if (ex + ew - 1 > px1) px1 = ex + ew - 1;
+                if (ey + eh - 1 > py1) py1 = ey + eh - 1;
+            } else { px0 = ex; py0 = ey; px1 = ex + ew - 1; py1 = ey + eh - 1; }
+            ppal = pal; prev = gi;
+            unsigned nl = e[3] & 0x7F;
+            if (!nl || nl >= max_total) break;
+            gi = nl;
+        }
+    }
     if (under) memset(under, 0, width * sizeof *under);
     for (unsigned n = 0; n < max_total; n++) {
         const uint8_t *e = V.vram + ((sat + index * 8) & 0xFFFF);
@@ -261,6 +293,7 @@ static void draw_sprites(unsigned line, px *out, px *under, unsigned width)
                     px q = pack_pixel(pe, (uint8_t)(((name >> 13) & 3) * 16), p, (uint8_t)(name >> 15), row & 7, col & 7, NMD_PACK_SPRITES, 0, -1, -1);
                     /* nothing drawn: the slot stays free; translucent behind translucent (an
                      * object's own pieces overlapping): the first only, as the VDP */
+                    q.id = (uint8_t)(4 + (smoothing ? group[index & 127] : index));
                     if (q.col && !(dst != &out[x] && q.tr)) *dst = q;
                 } else if (p) {
                     dst->col = (uint8_t)(((name >> 13) & 3) * 16 + p);
@@ -268,6 +301,7 @@ static void draw_sprites(unsigned line, px *out, px *under, unsigned width)
                     dst->tr = 0;
                     dst->fx = 0;
                     dst->argb = 0;
+                    dst->id = (uint8_t)(4 + (smoothing ? group[index & 127] : index));
                 }
             }
         }
@@ -331,9 +365,11 @@ static unsigned fit_width;                              /* nmd_set_fit_width (no
 void nmd_set_fit_width(unsigned width) { fit_width = width; }
 unsigned nmd_get_fit_width(void) { return fit_width; }
 
+static void finish(void);
 void nmd_render_again(void)
 {
     for (unsigned line = 0; line < vdp_active_lines(); line++) vdp_render_line(line);
+    finish();
 }
 void nmd_set_early_display(bool on) { NMD.cfg.early_display = on; }
 bool nmd_get_early_display(void) { return NMD.cfg.early_display; }
@@ -344,12 +380,191 @@ void nmd_wide_blank(unsigned left, unsigned right)
     NMD.wide_blank[1] = right;
 }
 
+/* ---- Smoothing (a picture option, not the VDP: nmd_set_smoothing) ----------------------
+ * Each element of the picture (plane B, plane A, the window, each sprite) smoothed on its
+ * own, so outlines never blend between elements. The line renderer keeps, per line, its
+ * four layers (B, A with the window, the top sprite, the sprite under a translucent one)
+ * with every pixel's colour as that line shows it (mid-screen palette and scroll changes
+ * kept), priority, transparency and element; at the frame's end (nmd_render_finish):
+ * - soft edges (1): an element's pixels next to a pixel not of it get partial transparency
+ *   over what is behind them, composed again at the console's resolution;
+ * - 2x / 3x / 4x: each layer scaled with EPX (Scale2x / Scale3x; 4x = 2x twice), a pixel's
+ *   neighbours "the same" only when of the same element and colour (empty = empty): corners
+ *   and diagonals of each element rounded inside its own outline, then composed pixel by
+ *   pixel at that resolution with the VDP's priorities and the packs' transparency.
+ * Lines with the display off or in mode 4 stay flat (the backdrop or black). Not kept in the
+ * smoothed picture: an art pack's horizontal blend (hblend). */
+typedef struct { uint32_t c; uint8_t id, pri, tr; } lp;   /* id 0: empty */
+static lp lay[4][NMD_FB_HEIGHT][NMD_FB_WIDTH];          /* B, A, S, S2 */
+static uint32_t lay_backdrop[NMD_FB_HEIGHT];
+static uint8_t lay_kind[NMD_FB_HEIGHT];                 /* 0 layers, 1 flat (lay_backdrop) */
+static uint16_t lay_blank[NMD_FB_HEIGHT][2];            /* black columns: left, right */
+static uint32_t nmd_fb_hi[NMD_FB_WIDTH * 4 * NMD_FB_HEIGHT * 4];
+static unsigned hi_scale = 1, hi_width, hi_height;      /* the last finished picture */
+
+static bool lay_used[4];                                /* a layer had a pixel this frame */
+static void keep_layers(unsigned line, unsigned width, const px *b, const px *a, const px *s,
+                        const px *s2, uint32_t backdrop)
+{
+    const px *src[4] = { b, a, s, s2 };
+    if (line == 0) memset(lay_used, 0, sizeof lay_used);
+    for (int l = 0; l < 4; l++) {
+        if (src[l]) for (unsigned x = 0; x < width && !lay_used[l]; x++) if (src[l][x].col) lay_used[l] = true;
+        for (unsigned x = 0; x < width; x++) {
+            lp *d = &lay[l][line][x];
+            if (!src[l] || !src[l][x].col) { d->c = 0; d->id = 0; d->pri = 0; d->tr = 0; continue; }
+            d->c = src[l][x].argb ? src[l][x].argb | 0xFF000000u : rgb(V.cram[src[l][x].col]);
+            d->id = src[l][x].id ? src[l][x].id : (uint8_t)(l + 1);
+            d->pri = src[l][x].pri;
+            d->tr = src[l][x].tr;
+        }
+    }
+    lay_backdrop[line] = backdrop;
+    lay_kind[line] = 0;
+}
+
+void nmd_set_smoothing(int mode) { smoothing = mode < 0 || mode > 4 ? 0 : mode; }
+int  nmd_get_smoothing(void) { return smoothing; }
+
+/* One pixel from the four layers (B, A, S, S2) and the backdrop: the VDP's priority order,
+ * translucent ones blended over what is below. */
+static uint32_t compose_lp(const lp *b, const lp *a, const lp *sp, const lp *s2, uint32_t backdrop)
+{
+    const lp *order[8] = { sp, s2, a, b, sp, s2, a, b }, *l[4];
+    unsigned n = 0;
+    for (int i = 0; i < 8 && n < 4; i++)
+        if (order[i]->id && (order[i]->pri != 0) == (i < 4)) l[n++] = order[i];
+    unsigned k = 0;
+    while (k < n && l[k]->tr) k++;
+    uint32_t c = k < n ? l[k]->c : backdrop;
+    while (k-- > 0) c = blend(l[k]->c, c, 255u - l[k]->tr);
+    return c;
+}
+
+static bool same(const lp *p, const lp *q) { return p->id == q->id && (!p->id || p->c == q->c); }
+
+/* EPX on one layer, w x h of src (row stride sw) to dst (stride dw), factor 2 or 3. */
+static void epx(const lp *src, unsigned sw, unsigned w, unsigned h, lp *dst, unsigned dw, unsigned f)
+{
+    for (unsigned y = 0; y < h; y++)
+        for (unsigned x = 0; x < w; x++) {
+            const lp *E = &src[y * sw + x];
+            const lp *B = y ? E - sw : E, *H = y + 1 < h ? E + sw : E;
+            const lp *D = x ? E - 1 : E, *F = x + 1 < w ? E + 1 : E;
+            lp *o = &dst[(y * f) * dw + x * f];
+            if (same(B, E) && same(H, E) && same(D, E) && same(F, E)) {   /* flat: the block is E */
+                for (unsigned j = 0; j < f; j++)
+                    for (unsigned i = 0; i < f; i++) o[j * dw + i] = *E;
+                continue;
+            }
+            if (f == 2) {
+                bool c = !same(B, H) && !same(D, F);
+                o[0]      = c && same(D, B) ? *D : *E;
+                o[1]      = c && same(B, F) ? *F : *E;
+                o[dw]     = c && same(D, H) ? *D : *E;
+                o[dw + 1] = c && same(H, F) ? *F : *E;
+            } else {                                    /* Scale3x (AdvMAME3x) */
+                const lp *A = y && x ? E - sw - 1 : E, *C = y && x + 1 < w ? E - sw + 1 : E;
+                const lp *G = y + 1 < h && x ? E + sw - 1 : E, *I = y + 1 < h && x + 1 < w ? E + sw + 1 : E;
+                bool c = !same(B, H) && !same(D, F);
+                o[0]          = c && same(D, B) ? *D : *E;
+                o[1]          = c && ((same(D, B) && !same(E, C)) || (same(B, F) && !same(E, A))) ? *B : *E;
+                o[2]          = c && same(B, F) ? *F : *E;
+                o[dw]         = c && ((same(D, B) && !same(E, G)) || (same(D, H) && !same(E, A))) ? *D : *E;
+                o[dw + 1]     = *E;
+                o[dw + 2]     = c && ((same(B, F) && !same(E, I)) || (same(H, F) && !same(E, C))) ? *F : *E;
+                o[2 * dw]     = c && same(D, H) ? *D : *E;
+                o[2 * dw + 1] = c && ((same(D, H) && !same(E, I)) || (same(H, F) && !same(E, G))) ? *H : *E;
+                o[2 * dw + 2] = c && same(H, F) ? *F : *E;
+            }
+        }
+}
+
+/* The finished picture with smoothing: soft edges at 1x, or the scaled picture. */
+static void finish(void)
+{
+    hi_scale = 1;
+    if (!smoothing || NMD.cfg.no_render) return;
+    unsigned width = vdp_width(), lines = vdp_active_lines();
+    if (lines > NMD_FB_HEIGHT) lines = NMD_FB_HEIGHT;
+    if (smoothing == 1) {                               /* soft edges */
+        static lp tmp[4];
+        for (unsigned y = 0; y < lines; y++) {
+            if (lay_kind[y]) continue;
+            uint32_t *row = nmd_fb + y * NMD_FB_WIDTH;
+            for (unsigned x = lay_blank[y][0]; x < width - lay_blank[y][1]; x++) {
+                for (int l = 0; l < 4; l++) {
+                    tmp[l] = lay[l][y][x];
+                    if (!tmp[l].id || l == 0) continue;     /* plane B: nothing of the game behind */
+                    bool edge = (x && lay[l][y][x - 1].id != tmp[l].id) ||
+                                (x + 1 < width && lay[l][y][x + 1].id != tmp[l].id) ||
+                                (y && !lay_kind[y - 1] && lay[l][y - 1][x].id != tmp[l].id) ||
+                                (y + 1 < lines && !lay_kind[y + 1] && lay[l][y + 1][x].id != tmp[l].id);
+                    if (edge) tmp[l].tr = (uint8_t)(255 - (255 - tmp[l].tr) * 160 / 255);
+                }
+                row[x] = compose_lp(&tmp[0], &tmp[1], &tmp[2], &tmp[3], lay_backdrop[y]);
+            }
+        }
+        return;
+    }
+    unsigned k = (unsigned)smoothing, hw = width * k, hh = lines * k;
+    static lp big[NMD_FB_HEIGHT * 2 * NMD_FB_WIDTH * 2];      /* 4x: 2x, then 2x of it */
+    static lp out[4][NMD_FB_HEIGHT * 4 * NMD_FB_WIDTH * 4];
+    static const lp none;
+    for (int l = 0; l < 4; l++) {
+        if (!lay_used[l]) continue;                     /* empty all frame: not scaled */
+        if (k == 4) {
+            epx(&lay[l][0][0], NMD_FB_WIDTH, width, lines, big, width * 2, 2);
+            epx(big, width * 2, width * 2, lines * 2, out[l], hw, 2);
+        } else epx(&lay[l][0][0], NMD_FB_WIDTH, width, lines, out[l], hw, k);
+    }
+    for (unsigned y = 0; y < hh; y++) {
+        unsigned sy = y / k;
+        uint32_t *row = nmd_fb_hi + y * hw;
+        if (lay_kind[sy]) {
+            for (unsigned x = 0; x < hw; x++) row[x] = nmd_fb[sy * NMD_FB_WIDTH + x / k];
+            continue;
+        }
+        for (unsigned x = 0; x < hw; x++) {
+            unsigned sx = x / k;
+            if (sx < lay_blank[sy][0] || sx >= width - lay_blank[sy][1]) {
+                row[x] = nmd_fb[sy * NMD_FB_WIDTH + sx];
+                continue;
+            }
+            size_t i = (size_t)y * hw + x;
+            row[x] = compose_lp(lay_used[0] ? &out[0][i] : &none, lay_used[1] ? &out[1][i] : &none,
+                                lay_used[2] ? &out[2][i] : &none, lay_used[3] ? &out[3][i] : &none,
+                                lay_backdrop[sy]);
+        }
+    }
+    hi_scale = k; hi_width = hw; hi_height = hh;
+}
+
+void nmd_render_finish(void) { finish(); }
+
+const uint32_t *render_picture(int *width, int *height, unsigned *stride)
+{
+    if (hi_scale > 1) {
+        if (width) *width = (int)hi_width;
+        if (height) *height = (int)hi_height;
+        if (stride) *stride = hi_width;
+        return nmd_fb_hi;
+    }
+    if (width) *width = (int)vdp_width();
+    if (height) *height = (int)vdp_active_lines();
+    if (stride) *stride = NMD_FB_WIDTH;
+    return nmd_fb;
+}
+unsigned nmd_get_render_scale(void) { return hi_scale; }
+
 void vdp_render_line(unsigned line)
 {
     if (line >= NMD_FB_HEIGHT || NMD.cfg.no_render) return;
     uint32_t *row = nmd_fb + line * NMD_FB_WIDTH;
     unsigned width = vdp_width();
     uint32_t backdrop = rgb(V.cram[V.reg[7] & 0x3F]);
+    lay_kind[line] = 1;
+    lay_blank[line][0] = lay_blank[line][1] = 0;
     if (!(V.reg[1] & 0x04)) {                           /* mode 4: not rendered */
         for (unsigned x = 0; x < NMD_FB_WIDTH; x++) row[x] = 0xFF000000u;
         return;
@@ -364,6 +579,7 @@ void vdp_render_line(unsigned line)
     draw_plane(line, 0, a, width);
     draw_window(line, a, width);
     draw_sprites(line, s, pack ? s2 : NULL, width);
+    if (smoothing) keep_layers(line, width, b, a, s, pack ? s2 : NULL, backdrop);
     if (pack) compose_blended(row, width, a, b, s, s2, backdrop);
     else for (unsigned x = 0; x < width; x++) {
         const px *top;
@@ -381,7 +597,11 @@ void vdp_render_line(unsigned line)
     unsigned br = NMD.wide_blank[1] < side ? NMD.wide_blank[1] : side;
     for (unsigned x = 0; x < bl; x++) row[x] = 0xFF000000u;
     for (unsigned x = width - br; x < width; x++) row[x] = 0xFF000000u;
-    if ((V.reg[0] & 0x20) && width <= 320)              /* left column blank (not in a wide picture) */
+    if ((V.reg[0] & 0x20) && width <= 320) {            /* left column blank (not in a wide picture) */
         for (unsigned x = 0; x < 8; x++) row[x] = backdrop;
+        if (bl < 8) bl = 8;
+    }
+    lay_blank[line][0] = (uint16_t)bl;                  /* smoothing: these columns as drawn */
+    lay_blank[line][1] = (uint16_t)br;
     for (unsigned x = width; x < NMD_FB_WIDTH; x++) row[x] = 0xFF000000u;
 }

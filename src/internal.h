@@ -159,7 +159,9 @@ void     vdp_wr16(uint32_t addr, uint16_t v);
 void     vdp_frame(void (*hint)(void)); /* active display: line loop + HINT */
 /* Line-level steps (vdp_frame is built from these; the oracle uses them). */
 unsigned vdp_active_lines(void);
-void     vdp_set_in_hint(bool on);      /* machine.c: around an HINT handler (status HBlank) */
+void     vdp_set_in_hint(bool on);
+/* The picture as finished (render.c: smoothing): pixels, size, row stride. */
+const uint32_t *render_picture(int *width, int *height, unsigned *stride);      /* machine.c: around an HINT handler (status HBlank) */
 void     vdp_begin_frame(void);
 bool     vdp_line(unsigned line);       /* true when a HINT should be raised */
 void     vdp_end_active(void);          /* VBlank starts; VINT pending */

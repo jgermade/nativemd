@@ -16,6 +16,7 @@
  *   --native      no oracle: the engine alone, an address without C is fatal
  *   --rom-writes  ignore (default; traced and reported at the end) or fatal
  *   --screenshot  N:FILE.png: the picture after N frames (repeatable)
+ *   --smoothing N  the picture's smoothing (nmd_set_smoothing: 1 soft edges, 2-4 scaled)
  *   --redrawn N:FILE  after frame N's --set options, the picture drawn again from the VDP's
  *                 state (nmd_render_again) as the play host's menu shows a change, to FILE
  *   --set NAME=VALUE@N: the game's option NAME (nmd_game.options) set to the value labelled
@@ -114,7 +115,7 @@ static void present(void *user, uint64_t frame, const uint32_t *argb, int width,
         fprintf(frame_hashes, "%llu %016llx\n", (unsigned long long)frame + 1, (unsigned long long)h);
     }
     for (int i = 0; i < nshots; i++)
-        if (shots[i].frame == frame + 1 && !nmd_png_write(shots[i].path, argb, width, height, NMD_FB_STRIDE))
+        if (shots[i].frame == frame + 1 && !nmd_png_write(shots[i].path, argb, width, height, (int)nmd_framebuffer_stride()))
             fprintf(stderr, "nmd-hybrid: cannot write %s\n", shots[i].path);
     for (int i = 0; i < nsets; i++)
         if (sets[i].frame == frame + 1 && sets[i].opt->set) sets[i].opt->set(sets[i].value);
@@ -123,7 +124,7 @@ static void present(void *user, uint64_t frame, const uint32_t *argb, int width,
             nmd_render_again();
             int w, h;
             const uint32_t *fb = nmd_framebuffer(&w, &h);
-            if (!nmd_png_write(redrawn[i].path, fb, w, h, NMD_FB_STRIDE))
+            if (!nmd_png_write(redrawn[i].path, fb, w, h, (int)nmd_framebuffer_stride()))
                 fprintf(stderr, "nmd-hybrid: cannot write %s\n", redrawn[i].path);
         }
     do_savestates(frame + 1);
@@ -140,6 +141,7 @@ int nmd_hybrid_main(int argc, char **argv, const nmd_game *game)
 {
     const char *rom_path = NULL, *idle = NULL, *input = NULL, *trace_path = NULL, *state_out = NULL, *wav_path = NULL, *pack_dir = NULL;
     const char *state_in = NULL, *entry = NULL, *line_wait = NULL;
+    int smoothing = 0;
     const char *syms[4];
     int nsyms = 0;
     uint64_t frames = 0, max_cycles = 0;
@@ -155,6 +157,7 @@ int nmd_hybrid_main(int argc, char **argv, const nmd_game *game)
         if      (!strcmp(a, "--frames") && v)     { frames = strtoull(v, NULL, 10); i++; }
         else if (!strcmp(a, "--idle") && v)       { idle = v; i++; }
         else if (!strcmp(a, "--line-wait") && v)  { line_wait = v; i++; }
+        else if (!strcmp(a, "--smoothing") && v)  { smoothing = atoi(v); i++; }   /* nmd_set_smoothing */
         else if (!strcmp(a, "--sym") && v)        {
             if (nsyms == 4) { fprintf(stderr, "more than 4 --sym\n"); return 2; }
             syms[nsyms++] = v; i++;
@@ -265,6 +268,7 @@ int nmd_hybrid_main(int argc, char **argv, const nmd_game *game)
     if (no_c && native) { fprintf(stderr, "nmd-hybrid: --no-c and --native exclude each other\n"); return 2; }
     if (!nmd_init(&cfg, game, rom, rom_size)) return 2;
     if (pack_dir && !nmd_pack_load(pack_dir)) return 2;
+    nmd_set_smoothing(smoothing);
     nmd_set_fatal_handler(fatal_handler);
 
     oracle_setup();
