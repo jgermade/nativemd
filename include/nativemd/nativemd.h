@@ -190,6 +190,16 @@ void nmd_pack_variants_by_column(const uint8_t pattern[32], int palette, bool on
  * their own speeds: the game changes the offsets each frame). Alphas by index apply.
  */
 void nmd_pack_column_signal(const uint8_t pattern[32], int palette, const uint8_t signal[8][32]);
+/*
+ * Streaks (0, 0: none): drops drawn over the tile where it is in a plane, each a head
+ * (head_argb) and a tail running up from it, its colour and alpha going linearly to
+ * tail_argb at its end, blended over the tile as drawn (its pattern, alphas). The drops
+ * are the plane's: nmd_pack_streak_state gives, for each of its 512 pixel columns,
+ * per_column (up to 4) heads (the plane's y, wrapping at its height) and lengths (0: none);
+ * the game moves them each frame (e.g. rain or a waterfall's drops at their own speeds).
+ */
+void nmd_pack_streaks(const uint8_t pattern[32], int palette, uint32_t head_argb, uint32_t tail_argb);
+void nmd_pack_streak_state(int plane, int per_column, const uint16_t *head, const uint8_t *length);
 /* Plane 0 (A) or 1 (B): an offset (rows) for each of its 512 pixel columns. */
 void nmd_pack_column_offsets(int plane, const uint8_t offsets[512]);
 /* nmd_pack_alpha with one alpha per colour index 0-15 (e.g. highlights opaque, the rest see-through). */

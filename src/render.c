@@ -62,6 +62,17 @@ static px pack_pixel(const pack_entry *e, uint8_t pal, uint8_t p, uint8_t pri, u
         p = (uint8_t)pack_entry_index(e, p, row, col, place, ax, ay);   /* a replacement pattern's, if any */
         alpha = pack_entry_alpha(e, p);
         if (p && alpha) r.col = (uint8_t)(pal + p);
+        uint32_t s = pack_entry_streak(e, place, ax, ay);
+        if (s >> 24) {                                  /* a drop over it */
+            unsigned sa = s >> 24;
+            uint32_t under = r.col ? rgb(V.cram[r.col]) : 0xFF000000u;
+            uint32_t c = 0xFF000000u;
+            for (int sh = 0; sh < 24; sh += 8)
+                c |= (uint32_t)((((s >> sh) & 0xFF) * sa + ((under >> sh) & 0xFF) * (r.col ? 255 - sa : 0) + 127) / 255) << sh;
+            if (!r.col) r.col = (uint8_t)(pal + 1);
+            r.argb = c;
+            if (sa > alpha) alpha = sa;
+        }
     }
     r.tr = (uint8_t)(255 - alpha);
     return r;
@@ -106,6 +117,7 @@ static void draw_plane(unsigned line, int which, px *out, unsigned width)
     unsigned wmask = w * 8 - 1, hmask = h * 8 - 1, vs = V.vsram[which] & 0x3FF;
     unsigned off = wide_off(width);
     bool pack = nmd_pack_active();
+    if (pack) pack_set_plane_height((unsigned)which, h * 8);
     for (unsigned x = 0; x < width;) {
         if (cols) {                                     /* past the 20 columns: the nearest one */
             int c = ((int)x - (int)off) >> 4;

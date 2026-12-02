@@ -275,6 +275,20 @@ static void test_pack(void)
     CHECK(pixel(0, 32) == GREEN && pixel(1, 32) == 0xFF000000u, "pack: column offsets: %08X", pixel(0, 32));
     offs[0] = 0;
     nmd_pack_column_offsets(1, offs);
+    nmd_pack_column_signal(green, -1, NULL);
+
+    /* Streaks: a drop in plane B's column 3, head at y 39 (opaque white), 4 long, tail
+     * colour transparent: the head white, the pixel above blended, above the tail none. */
+    static uint16_t heads[512];
+    static uint8_t lens[512];
+    heads[3] = 39; lens[3] = 4;
+    nmd_pack_streaks(green, -1, 0xFFFFFFFFu, 0x00FFFFFFu);
+    nmd_pack_streak_state(1, 1, heads, lens);
+    nmd_run_frames(1);
+    uint32_t above_tail = pixel(3, 35);
+    CHECK(pixel(3, 39) == WHITE && pixel(3, 38) != WHITE && pixel(3, 38) != above_tail && pixel(4, 39) != WHITE,
+          "pack: streak: %08X %08X %08X %08X", pixel(3, 39), pixel(3, 38), above_tail, pixel(4, 39));
+    nmd_pack_streaks(green, -1, 0, 0);
 
     nmd_pack_clear();
     nmd_run_frames(1);

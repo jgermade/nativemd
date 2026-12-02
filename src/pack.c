@@ -27,6 +27,8 @@ typedef struct pack_entry {
     uint8_t  variants;          /* how many (1-4): a cell picks one by its place */
     bool     by_column;         /* the place is the cell's column only (a column of cells: one variant) */
     bool     has_signal;        /* column signal: the colour from signal[], by plane position */
+    bool     has_streaks;       /* drops drawn over it (nmd_pack_streaks) */
+    uint32_t streak_head, streak_tail;   /* 0xAARRGGBB at a drop's head and its tail's end */
     uint8_t  signal[8][32];
     uint8_t  hblend;            /* layers (NMD_PACK_*) where the picture is blended across columns */
     uint32_t image[64];         /* 0xAARRGGBB, row-major, unflipped */
@@ -201,6 +203,58 @@ void nmd_pack_column_signal(const uint8_t pattern[32], int palette, const uint8_
 void nmd_pack_column_offsets(int plane, const uint8_t offsets[512])
 {
     if (plane == 0 || plane == 1) memcpy(column_offset[plane], offsets, 512);
+}
+
+/* Streaks: drops running down plane columns (nmd_pack_streak_state). */
+static uint16_t streak_y[2][512][4];
+static uint8_t streak_len[2][512][4], streak_n[2];
+static unsigned plane_height[2] = { 256, 256 };
+
+void nmd_pack_streaks(const uint8_t pattern[32], int palette, uint32_t head_argb, uint32_t tail_argb)
+{
+    pack_entry *e = add(pattern, palette);
+    e->has_streaks = head_argb || tail_argb;
+    e->streak_head = head_argb;
+    e->streak_tail = tail_argb;
+    invalidate();
+}
+
+void nmd_pack_streak_state(int plane, int per_column, const uint16_t *head, const uint8_t *length)
+{
+    if ((plane != 0 && plane != 1) || per_column < 0) return;
+    if (per_column > 4) per_column = 4;
+    streak_n[plane] = (uint8_t)per_column;
+    for (int x = 0; x < 512; x++)
+        for (int k = 0; k < per_column; k++) {
+            streak_y[plane][x][k] = head[x * per_column + k];
+            streak_len[plane][x][k] = length[x * per_column + k];
+        }
+}
+
+void pack_set_plane_height(unsigned plane, unsigned pixels) { plane_height[plane & 1] = pixels ? pixels : 256; }
+
+/* A drop over the plane pixel (ax, ay) (place >> 16: the plane): its colour (0xAARRGGBB),
+ * or 0. The head is at the drop's y; its tail runs up `length` pixels, colour and alpha
+ * going linearly from the head's to the tail's. */
+uint32_t pack_entry_streak(const pack_entry *e, unsigned place, int ax, int ay)
+{
+    if (!e->has_streaks || ax < 0) return 0;
+    unsigned w = (place >> 16) & 1, h = plane_height[w];
+    uint32_t best = 0;
+    unsigned best_a = 0;
+    for (int k = 0; k < streak_n[w]; k++) {
+        unsigned len = streak_len[w][ax & 511][k];
+        if (!len) continue;
+        unsigned d = ((unsigned)streak_y[w][ax & 511][k] + h - (unsigned)ay) % h;   /* rows above the head */
+        if (d >= len) continue;
+        uint32_t c = 0;
+        for (int sh = 0; sh < 32; sh += 8) {
+            unsigned a = (e->streak_head >> sh) & 0xFF, b = (e->streak_tail >> sh) & 0xFF;
+            c |= (uint32_t)((a * (len - d) + b * d) / len) << sh;
+        }
+        if ((c >> 24) > best_a) { best = c; best_a = c >> 24; }
+    }
+    return best;
 }
 
 void nmd_pack_variants_by_column(const uint8_t pattern[32], int palette, bool on)
