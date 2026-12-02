@@ -14,7 +14,8 @@
 #            git:VERSION (e.g. git:same): the same, over SSH (git@github.com:...), for
 #            accounts whose git has no HTTPS credentials for the private repository
 # Sonic 1 also fetches the art of the client's sprites mod (Sonic 1 Definitive's image, the
-# TOEI-style sheet: release assets of nativemd-internal) with a GitHub token: GITHUB_TOKEN,
+# TOEI-style sheet): over git from nativemd-internal's orphan branch "art" (the clone's own
+# access), else as release assets with a GitHub token: GITHUB_TOKEN,
 # else gh's (gh auth token), else the one git uses for github.com over HTTPS (git
 # credential fill: the macOS keychain once a clone over HTTPS has worked).
 # Environment: INTERNAL_REPO (clone URL), INTERNAL_DIR (default ./internal),
@@ -147,7 +148,13 @@ tokens() {
 }
 md5_of() { python3 -c 'import hashlib,sys; print(hashlib.md5(open(sys.argv[1],"rb").read()).hexdigest())' "$1"; }
 fetch_asset() {
-    local tag="$1" pat="$2" md5="$3" out="$4" tmp="$4.part" asset src tok tried=""
+    local tag="$1" pat="$2" md5="$3" out="$4" tmp="$4.part" asset src tok tried="" file="${5:-}"
+    # First over git: the orphan branch "art" of nativemd-internal (the clone's own access).
+    if [ -n "$file" ] && git -C "$DIR" fetch --quiet origin +refs/heads/art:refs/remotes/origin/art 2> /dev/null &&
+       git -C "$DIR" show "refs/remotes/origin/art:$file" > "$tmp" 2> /dev/null &&
+       [ "$(md5_of "$tmp")" = "$md5" ]; then
+        mv "$tmp" "$out"; return 0
+    fi
     while read -r src tok; do
         rm -f "$tmp"
         asset=$(curl -fsSL -H "Authorization: Bearer $tok" \
@@ -164,7 +171,7 @@ print(a[0] if a else "")' "$pat" 2> /dev/null || true)
     done < <(tokens)
     rm -f "$tmp"
     if [ -z "$tried" ]; then
-        echo "up: no GitHub token for release $tag (set GITHUB_TOKEN, or gh auth login, or clone over HTTPS once)" >&2
+        echo "up: not on nativemd-internal's branch art, and no GitHub token for release $tag (set GITHUB_TOKEN, or gh auth login, or clone over HTTPS once)" >&2
     else
         echo "up: release $tag of $OWNER_REPO: no token tried ($tried) can read it" \
              "(another account? gh auth switch / gh auth login, or GITHUB_TOKEN with access to $OWNER_REPO)" >&2
@@ -177,7 +184,7 @@ DEF="$W/s1/s1definitive.bin"
 DEF_ARGS=()
 if grep -q 'sonic-sprites-file=' "$DIR/sonic1/src/mods.c" 2>/dev/null; then
     if [ ! -f "$DEF" ]; then
-        if fetch_asset "$DEF_TAG" '*.bin' "$DEF_MD5" "$DEF"; then
+        if fetch_asset "$DEF_TAG" '*.bin' "$DEF_MD5" "$DEF" s1definitive.bin; then
             echo "up: Sonic 1 Definitive's image fetched (release $DEF_TAG)"
         else
             echo "up: Sonic 1 Definitive's sprites not available" >&2
@@ -199,7 +206,7 @@ TOEI_PNG="$W/s1/toei-sheet.png"
 TOEI_PACK="$W/s1/toei-sheet.bin"
 if [ -f "$DIR/sonic1/scripts/sprite_sheet_pack.py" ]; then
     if [ ! -f "$TOEI_PNG" ]; then
-        if fetch_asset "$TOEI_TAG" '*.png' "$TOEI_MD5" "$TOEI_PNG"; then
+        if fetch_asset "$TOEI_TAG" '*.png' "$TOEI_MD5" "$TOEI_PNG" toei-sheet.png; then
             echo "up: the TOEI sheet fetched (release $TOEI_TAG)"
         else
             echo "up: the TOEI sheet not available" >&2
