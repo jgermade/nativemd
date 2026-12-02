@@ -163,6 +163,8 @@ struct nmd_sdl {
     SDL_Texture        *live_icon;
     int                 live_w, live_h;
     uint64_t            menu_t0;             /* the menu (or its page) shown since: its animation */
+    uint64_t            bar_t0;              /* the reduced bar shown or left since (0: never) */
+    float               scroll_target, scroll_cur;   /* a page's rows scrolled by (pixels) */
     char                shot_path[512];      /* NMD_MENU_SHOT: the menu's picture to save (development) */
     double              shot_age;            /* ... at this age of the menu */
     /* Defaults (as the game was started, before the saved options): a value other than its
@@ -728,6 +730,7 @@ static void menu_open(nmd_sdl *s)
     s->menu_page = 0;
     s->menu_sel = 0;
     s->menu_bar = false;
+    s->bar_t0 = 0;
     s->slots_read = false;
     s->menu_t0 = SDL_GetPerformanceCounter();
     nmd_set_overlay_hidden(true);                       /* the picture behind without the game's HUD */
@@ -778,6 +781,24 @@ static float ease(double t, double d, double u)
     return (float)(1 - (1 - x) * (1 - x) * (1 - x));
 }
 
+/* How far the page is turned into the reduced bar (0 the page, 1 the bar), animated. */
+static float bar_progress(const nmd_sdl *s)
+{
+    if (!s->bar_t0) return s->menu_bar ? 1.0f : 0.0f;
+    float t = ease((double)(SDL_GetPerformanceCounter() - s->bar_t0) / (double)SDL_GetPerformanceFrequency(), 0, 0.3);
+    return s->menu_bar ? t : 1.0f - t;
+}
+
+/* The reduced bar on or off: animated; the game's HUD shown with it (the picture uncovered). */
+static void set_bar(nmd_sdl *s, bool on)
+{
+    if (s->menu_bar == on) return;
+    s->menu_bar = on;
+    s->bar_t0 = SDL_GetPerformanceCounter();
+    nmd_set_overlay_hidden(!on);
+    s->redraw = true;
+}
+
 /* 'u' 'd' 'l' 'r', 'a' (A, Enter), 'b' (B, back), 'c' (C: the bar), 's' (Start: continue) */
 static void menu_key(nmd_sdl *s, int key)
 {
@@ -808,6 +829,8 @@ static void menu_key(nmd_sdl *s, int key)
                 s->menu_main_sel = s->menu_sel;
                 s->menu_page = m.kind == M_GRAPHICS ? 1 : 2;
                 s->menu_bar = false;
+                s->bar_t0 = 0;
+                s->scroll_target = s->scroll_cur = 0;
                 s->menu_t0 = SDL_GetPerformanceCounter();   /* the page's animation */
                 s->menu_sel = -1;                       /* the page's first item (next key) */
                 menu_item pit[96];
@@ -828,7 +851,7 @@ static void menu_key(nmd_sdl *s, int key)
     case 'u': case 'd': {
         int i = menu_next(it, n, s->menu_sel, key == 'u' ? -1 : 1);
         if (s->menu_bar) {                              /* the bar: past the ends, the page */
-            if (i < 0) s->menu_bar = false;
+            if (i < 0) set_bar(s, false);
             else s->menu_sel = i;
             break;
         }
@@ -838,54 +861,15 @@ static void menu_key(nmd_sdl *s, int key)
     }
     case 'l': menu_change(s, m, -1); break;
     case 'r': case 'a': menu_change(s, m, +1); break;
-    case 'c': s->menu_bar = !s->menu_bar; break;
+    case 'c': set_bar(s, !s->menu_bar); break;
     case 'b':
-        if (s->menu_bar) s->menu_bar = false;           /* the bar: the page again */
+        if (s->menu_bar) set_bar(s, false);             /* the bar: the page again */
         else { s->menu_page = 0; s->menu_sel = s->menu_main_sel; s->menu_t0 = SDL_GetPerformanceCounter(); }
         break;
     default: break;
     }
 done:
     if (!s->menu_open) { s->suppress_pad = true; s->menu_bar = false; }   /* held buttons wait for a release */
-}
-
-/* The selected option alone, in a bar at the bottom: "< value >" and its note. */
-static void draw_menu_bar(nmd_sdl *s, int ow, int oh)
-{
-    SDL_Renderer *r = s->renderer;
-    int px = oh / 30 > 12 ? oh / 30 : 12;
-    s->font = hud_font_get(r, s->font, px);
-    if (!s->font) return;
-    menu_item it[96];
-    int n = menu_items(s, it);
-    if (s->menu_sel >= n) return;
-    char value[64], text[160];
-    const char *label;
-    menu_text(s, it[s->menu_sel], &label, value, sizeof value);
-    const char *note = it[s->menu_sel].kind == M_OPTION ? s->options[it[s->menu_sel].option].note : NULL;
-    float lh = hud_line_height(s->font), pad = (float)px * 0.8f;
-    snprintf(text, sizeof text, "%s", label);
-    float lw = hud_text_width(s->font, text), gap = (float)px * 1.5f;
-    char shown[80];
-    snprintf(shown, sizeof shown, "<  %s  >", value);
-    float vw = hud_text_width(s->font, shown), nw = note ? hud_text_width(s->font, note) : 0;
-    float w = lw + gap + vw, h = lh + 2 * pad + (note ? lh * 1.1f : 0);
-    if (w < nw) w = nw;
-    w += 2 * pad;
-    SDL_FRect bar = { ((float)ow - w) / 2, (float)oh - h - pad, w, h };
-    SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
-    SDL_SetRenderDrawColor(r, 14, 16, 26, 220);
-    SDL_RenderFillRectF(r, &bar);
-    float x = bar.x + (bar.w - lw - gap - vw) / 2, y = bar.y + pad;
-    SDL_SetRenderDrawColor(r, 245, 245, 250, 255);
-    hud_text_draw(r, s->font, x, y, text);
-    SDL_SetRenderDrawColor(r, 255, 230, 90, 255);
-    hud_text_draw(r, s->font, x + lw + gap, y, shown);
-    if (note) {
-        SDL_SetRenderDrawColor(r, 160, 170, 190, 255);
-        hud_text_draw(r, s->font, bar.x + (bar.w - nw) / 2, y + lh * 1.1f, note);
-    }
-    SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE);
 }
 
 /* A savestate's outcome while playing (F5 / F9): a line at the bottom left. */
@@ -952,19 +936,14 @@ static void draw_menu(nmd_sdl *s)
     SDL_RenderSetLogicalSize(r, 0, 0);
     int ow, oh;
     SDL_GetRendererOutputSize(r, &ow, &oh);
-    if (s->menu_bar) {
-        draw_menu_bar(s, ow, oh);
-        SDL_SetRenderDrawColor(r, 0, 0, 0, 255);
-        SDL_RenderSetLogicalSize(r, s->tex_w > 320 ? s->tex_w : 320, s->tex_h);
-        return;
-    }
     SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
     int px = oh / 28 > 12 ? oh / 28 : 12;
     s->font = hud_font_get(r, s->font, px);
     s->font_small = hud_font_get(r, s->font_small, px * 3 / 4 > 10 ? px * 3 / 4 : 10);
     double age = menu_age(s);
     float an = 1, dy = 0;                               /* the element drawn: its fade and drop */
-#define SETC(R_, G_, B_, A_) SDL_SetRenderDrawColor(r, R_, G_, B_, (Uint8)((A_) * an))
+    float pb = s->menu_page ? bar_progress(s) : 0, fa = 1;   /* into the bar; an element's fade for it */
+#define SETC(R_, G_, B_, A_) SDL_SetRenderDrawColor(r, R_, G_, B_, (Uint8)((A_) * an * fa))
 #define ANIM(delay) do { an = ease(age, (delay), 0.22); dy = -(1 - an) * (float)px * 0.9f; } while (0)
     if (s->font && s->font_small) {
         slots_read(s);
@@ -987,7 +966,7 @@ static void draw_menu(nmd_sdl *s)
                 top = pad - (float)s->place_text_y * k;
             }
             SDL_FRect b = { pad, top + dy, (float)s->place_w * k, (float)s->place_h * k };
-            SDL_SetTextureAlphaMod(s->place_tex, (Uint8)(255 * an));
+            SDL_SetTextureAlphaMod(s->place_tex, (Uint8)(255 * an * (1 - pb)));
             SDL_RenderCopyF(r, s->place_tex, NULL, &b);
         } else if (s->place) {
             char place[64] = "";
@@ -1005,7 +984,7 @@ static void draw_menu(nmd_sdl *s)
             float k = floorf((float)oh / 224.0f + 0.5f);
             if (k < 1) k = 1;
             SDL_FRect b = { (float)ow - pad - (float)s->status_w * k, pad + dy, (float)s->status_w * k, (float)s->status_h * k };
-            SDL_SetTextureAlphaMod(s->status_tex, (Uint8)(255 * an));
+            SDL_SetTextureAlphaMod(s->status_tex, (Uint8)(255 * an * (1 - pb)));
             SDL_RenderCopyF(r, s->status_tex, NULL, &b);
         } else if (s->counters) {
             static nmd_counter now[2];
@@ -1046,6 +1025,10 @@ static void draw_menu(nmd_sdl *s)
         }
         float arrow = hud_text_width(s->font, "<") + pad * 0.6f, gap = pad * 2.5f;
         float colw = lw + gap + vw + 2 * arrow;
+        if (s->menu_page) {                             /* a page's table: a fixed width, values in its right half */
+            colw = (float)ow * 0.64f;
+            vw = colw * 0.5f - 2 * arrow;
+        }
         bool has_slots = false;
         for (int i = 0; i < n; i++) has_slots |= it[i].kind == M_SLOTS;
         float sgap = pad * 1.2f, tw = ((float)ow * 0.8f - (SAVE_SLOTS - 1) * sgap) / SAVE_SLOTS, th;
@@ -1058,15 +1041,84 @@ static void draw_menu(nmd_sdl *s)
         float h = title_h + (float)(n - (has_slots ? 1 : 0)) * lh + (float)headers * lh * 0.2f + (has_slots ? slots_h + lh * 1.2f : 0);
         float y = ((float)oh - h) / 2, cx = ((float)ow - colw) / 2;
         if (y < pad * 2.5f) y = pad * 2.5f;
+        /*
+         * A page: its title below the game's title card and status, then its rows between
+         * two white lines, scrolled (smoothly) so that the selected one is in view. Into the
+         * reduced bar the lines close on the selected row as it moves down to its place above
+         * the note; the others move with it and fade, as does everything but the bar; what is
+         * outside the lines is cut. Out of the bar, the same backwards.
+         */
+        float note_y = (float)oh - pad - sl * 1.2f - lh * 1.1f;
         if (s->menu_page) {
+            float ks = floorf((float)oh / 224.0f + 0.5f);
+            if (ks < 1) ks = 1;
+            float ytitle = pad + (s->status_tex ? (float)s->status_h * ks : lh) + pad * 1.2f;
+            float top0 = ytitle + lh * 0.95f, bot0 = note_y - lh * 0.45f;
+            float vtop = top0 + lh * 0.4f, vbot = bot0 - lh * 0.15f, vh = vbot - vtop;
+            float pos[96], acc = 0;
+            for (int i = 0; i < n && i < 96; i++) { pos[i] = acc; acc += it[i].kind == M_HEADER ? lh * 1.2f : lh; }
+            int sel = s->menu_sel < 96 ? s->menu_sel : 0;
+            float tgt = s->scroll_target;
+            if (pos[sel] < tgt) tgt = pos[sel];
+            if (pos[sel] + lh > tgt + vh) tgt = pos[sel] + lh - vh;
+            if (tgt > acc - vh) tgt = acc - vh;
+            if (tgt < 0) tgt = 0;
+            s->scroll_target = tgt;
+            s->scroll_cur += (tgt - s->scroll_cur) * 0.3f;   /* eased toward it, frame by frame */
+            if (fabsf(tgt - s->scroll_cur) < 0.5f) s->scroll_cur = tgt;
+            float ybar = note_y - lh * 1.5f;
+            float shift = (ybar - (vtop + pos[sel] - s->scroll_cur)) * pb;
+            float ltop = top0 + (ybar - lh * 0.3f - top0) * pb, lbot = bot0 + (ybar + lh * 0.95f - bot0) * pb;
             ANIM(0.08);
+            fa = 1 - pb;
             SETC(255, 230, 90, 255);
-            text_mid(r, s->font, (float)ow / 2, y + dy, s->menu_page == 1 ? "Graphic options" : "Mods");
-            SETC(245, 245, 250, 255);                   /* a white line below it, the table's width */
-            SDL_FRect line = { cx - pad * 0.5f, y + dy + lh * 0.85f, colw + pad, 1.5f };
-            SDL_RenderFillRectF(r, &line);
-            y += title_h;
-        }
+            text_mid(r, s->font, (float)ow / 2, ytitle + dy, s->menu_page == 1 ? "Graphic options" : "Mods");
+            fa = 1;
+            if (pb > 0) {                               /* the bar's ground, for reading it on the game */
+                SDL_SetRenderDrawColor(r, 10, 12, 24, (Uint8)(170 * pb));
+                SDL_FRect band = { cx - pad * 0.5f, ltop, colw + pad, lbot - ltop };
+                SDL_RenderFillRectF(r, &band);
+            }
+            SETC(245, 245, 250, 255);                   /* the white lines */
+            SDL_FRect l1 = { cx - pad * 0.5f, ltop + dy, colw + pad, 1.5f }, l2 = { cx - pad * 0.5f, lbot, colw + pad, 1.5f };
+            SDL_RenderFillRectF(r, &l1);
+            SDL_RenderFillRectF(r, &l2);
+            SDL_Rect clip = { 0, (int)(ltop + 2), ow, (int)(lbot - ltop - 2) };   /* the rows within them */
+            if (clip.h > 0) SDL_RenderSetClipRect(r, &clip);
+            for (int i = 0; i < n; i++) {
+                bool isel = i == s->menu_sel;
+                ANIM(0.12 + 0.035 * i);
+                fa = isel ? 1 : 1 - pb;
+                float yy = vtop + (i < 96 ? pos[i] : 0) - s->scroll_cur + shift + dy;
+                if (yy < ltop - lh * 2 || yy > lbot + lh) continue;
+                if (it[i].kind == M_HEADER) {
+                    SETC(150, 160, 185, 255);
+                    hud_text_draw(r, s->font, cx, yy + lh * 0.2f, it[i].text);
+                    continue;
+                }
+                menu_text(s, it[i], &label, value, sizeof value);
+                if (isel) {                             /* on the oval's light blue, dark text */
+                    float lw2 = hud_text_width(s->font, label), fh = hud_line_height(s->font);
+                    SETC(146, 146, 255, 255);
+                    SDL_FRect bg = { cx - pad * 0.4f, yy - fh * 0.08f, lw2 + pad * 0.8f, fh * 1.12f };
+                    SDL_RenderFillRectF(r, &bg);
+                    SETC(16, 18, 60, 255);
+                } else SETC(245, 245, 250, 255);
+                hud_text_draw(r, s->font, cx, yy, label);
+                float vx = cx + colw - arrow - vw;
+                if (menu_default(s, it[i])) SETC(245, 245, 250, 255);   /* white: the default */
+                else SETC(255, 230, 90, 255);
+                text_mid(r, s->font, vx + vw / 2, yy, value);
+                if (isel) {                             /* yellow arrows pointing outwards */
+                    float w = hud_text_width(s->font, value), mx = vx + vw / 2;
+                    SETC(255, 230, 90, 255);
+                    hud_text_draw(r, s->font, mx - w / 2 - arrow, yy, "<");
+                    hud_text_draw(r, s->font, mx + w / 2 + pad * 0.6f, yy, ">");
+                }
+            }
+            SDL_RenderSetClipRect(r, NULL);
+            fa = 1;
+        } else
         for (int i = 0; i < n; i++) {
             bool sel = i == s->menu_sel;
             ANIM(0.12 + 0.035 * i);                     /* each in turn, top to bottom */
@@ -1178,11 +1230,6 @@ static void draw_menu(nmd_sdl *s)
             y += lh - dy;
         }
         an = ease(age, 0.12 + 0.035 * n, 0.22);         /* the note and the keys last */
-        if (s->menu_page) {                             /* a white line below the table */
-            SETC(245, 245, 250, 255);
-            SDL_FRect line = { cx - pad * 0.5f, y - lh * 0.15f, colw + pad, 1.5f };
-            SDL_RenderFillRectF(r, &line);
-        }
         /* the note (or a save / load's outcome) and the keys, at the bottom */
         const char *note = it[s->menu_sel].kind == M_OPTION ? s->options[it[s->menu_sel].option].note : NULL;
         if (s->save_msg[0]) note = s->save_msg;
@@ -1192,7 +1239,7 @@ static void draw_menu(nmd_sdl *s)
         if (note) {
             if (note == s->save_msg) SETC(255, 230, 90, 255);
             else SETC(200, 205, 220, 255);
-            text_mid(r, s->font, (float)ow / 2, by - lh * 1.1f, note);
+            text_mid(r, s->font, (float)ow / 2, note_y, note);
         }
     }
 #undef SETC
@@ -1369,8 +1416,9 @@ static void draw(nmd_sdl *s, const uint32_t *argb, int width, int height)
     int lw = w1 > 320 ? w1 : 320;
     SDL_Rect src = { 0, 0, width, height }, dst = { 0, 0, lw, h1 };
     SDL_RenderCopy(s->renderer, s->texture, &src, &dst);
-    if (s->menu_open && !s->menu_bar) {                 /* behind the menu: the picture blurred, */
-        float fade = ease(menu_age(s), 0, 0.18);       /* fading in */
+    float pb = s->menu_open && s->menu_page ? bar_progress(s) : 0;
+    if (s->menu_open && pb < 1) {                       /* behind the menu: the picture blurred, */
+        float fade = ease(menu_age(s), 0, 0.18) * (1 - pb);   /* fading in (out into the bar) */
         draw_blur(s, argb, width, height, k);
         if (s->blur_tex) {
             SDL_SetTextureBlendMode(s->blur_tex, SDL_BLENDMODE_BLEND);
@@ -1471,7 +1519,7 @@ static void pace(nmd_sdl *s, const uint32_t *argb, int width, int height)
     static bool shot_parsed;
     static long shot_frame = -1;
     static int shot_page, shot_load;
-    static bool shot_save;
+    static bool shot_save, shot_bar;
     if (!shot_parsed) {
         shot_parsed = true;
         const char *e = getenv("NMD_MENU_SHOT");
@@ -1492,6 +1540,7 @@ static void pace(nmd_sdl *s, const uint32_t *argb, int width, int height)
                 else if (!strncmp(part[i], "page=", 5)) shot_page = atoi(part[i] + 5);
                 else if (!strncmp(part[i], "t=", 2)) s->shot_age = atof(part[i] + 2);
                 else if (!strncmp(part[i], "load=", 5)) shot_load = atoi(part[i] + 5);
+                else if (!strcmp(part[i], "bar")) shot_bar = true;
             }
         }
     }
@@ -1508,6 +1557,7 @@ static void pace(nmd_sdl *s, const uint32_t *argb, int width, int height)
             menu_item it[96];
             int n = menu_items(s, it);
             s->menu_sel = menu_next(it, n, -1, 1);
+            if (shot_bar) menu_key(s, 'c');             /* bar: the reduced bar (animated from now) */
         }
     }
     draw(s, argb, width, height);
