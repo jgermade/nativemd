@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
-# Local development: play the Sonic 1 client (nativemd-internal, private) built against
+# Local development: play a game of the client (nativemd-internal, private) built against
 # THIS nativemd checkout instead of its own submodule, so engine changes show at once.
 #
-# Usage: tools/up.sh [VERSION]   (make up INTERNAL=VERSION)
+# Usage: tools/up.sh [GAME] [VERSION]   (make up.GAME INTERNAL=VERSION; make up = up.sonic1)
+#   GAME     sonic1 (default): the Sonic 1 client (s1-play: its C, the rest original code);
+#            sonic2: the ROM rebuilt by the client's sonic2/scripts/build_rom.sh, played by
+#            its s2-play once it has one, until then by nmd-play (all original code on the
+#            oracle CPU, this engine's hardware; no sound yet: the Z80 driver needs C)
 #   VERSION  main (default) | latest (highest vX.Y.Z tag) | vX.Y.Z | same (the branch this
 #            nativemd checkout is on) | any other branch name of nativemd-internal;
 #            git:VERSION (e.g. git:same): the same, over SSH (git@github.com:...), for
@@ -13,6 +17,8 @@
 # pulled (a warning says so); the ROM is rebuilt from the disassembly only when missing.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+GAME=sonic1
+case "${1:-}" in sonic1|sonic2) GAME="$1"; shift;; esac
 VERSION="${1:-main}"
 REPO="${INTERNAL_REPO:-https://github.com/jgermade/nativemd-internal.git}"
 case "$VERSION" in
@@ -63,8 +69,26 @@ fi
 echo "up: nativemd-internal at $(git -C "$DIR" describe --always --tags --dirty) ($KIND $REF)," \
      "engine from $ROOT"
 
-# The ROM (rebuilt bit-perfect from the disassembly), then the game against this engine.
 W="$DIR/work"
+if [ "$GAME" = sonic2 ]; then
+    [ -x "$DIR/sonic2/scripts/build_rom.sh" ] ||
+        { echo "up: this nativemd-internal ($KIND $REF) has no Sonic 2 yet; try INTERNAL=same or a newer one" >&2; exit 2; }
+    [ -f "$W/s2/s2built.bin" ] || NATIVEMD_DIR="$ROOT" WORK="$W" "$DIR/sonic2/scripts/build_rom.sh"
+    if [ -f "$DIR/sonic2/CMakeLists.txt" ] && grep -q s2-play "$DIR/sonic2/CMakeLists.txt"; then
+        cmake -S "$DIR/sonic2" -B "$W/build-up2" -G Ninja -DCMAKE_BUILD_TYPE=Release -DNATIVEMD_DIR="$ROOT" > /dev/null
+        cmake --build "$W/build-up2" --target s2-play
+        # shellcheck disable=SC2086
+        exec "$W/build-up2/s2-play" "$W/s2/s2built.bin" ${UP_ARGS:-}
+    fi
+    cmake -S "$ROOT" -B "$W/build-up-engine" -G Ninja -DCMAKE_BUILD_TYPE=Release > /dev/null
+    cmake --build "$W/build-up-engine" --target nmd-play ||
+        { echo "up: no desktop host: SDL2 not found (make install)" >&2; exit 2; }
+    # WaitForVint's loop (s2disasm REV01: tst.b (Vint_routine).w / bne.s at 3388-338E).
+    # shellcheck disable=SC2086
+    exec "$W/build-up-engine/nmd-play" "$W/s2/s2built.bin" --sym "$W/s2/s2.sym" --idle 3388:338E ${UP_ARGS:-}
+fi
+
+# The ROM (rebuilt bit-perfect from the disassembly), then the game against this engine.
 if [ ! -f "$W/s1/s1built.bin" ]; then
     # Versions older than NATIVEMD_DIR in build_rom.sh take tools from their submodule.
     grep -q NATIVEMD_DIR "$DIR/sonic1/scripts/build_rom.sh" || git -C "$DIR" submodule update --init --quiet
