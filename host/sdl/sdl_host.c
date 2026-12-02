@@ -163,6 +163,8 @@ struct nmd_sdl {
     SDL_Texture        *live_icon;
     int                 live_w, live_h;
     uint64_t            menu_t0;             /* the menu (or its page) shown since: its animation */
+    uint64_t            open_t0;             /* the menu opened since: the overlay, the title and the status
+                                              * come in once (not again with a page) */
     uint64_t            bar_t0;              /* the reduced bar shown or left since (0: never) */
     float               scroll_target, scroll_cur;   /* a page's rows scrolled by (pixels) */
     char                shot_path[512];      /* NMD_MENU_SHOT: the menu's picture to save (development) */
@@ -732,7 +734,7 @@ static void menu_open(nmd_sdl *s)
     s->menu_bar = false;
     s->bar_t0 = 0;
     s->slots_read = false;
-    s->menu_t0 = SDL_GetPerformanceCounter();
+    s->menu_t0 = s->open_t0 = SDL_GetPerformanceCounter();
     nmd_set_overlay_hidden(true);                       /* the picture behind without the game's HUD */
     s->redraw = true;
     if (s->place_tex) { SDL_DestroyTexture(s->place_tex); s->place_tex = NULL; }
@@ -773,6 +775,11 @@ static void menu_open(nmd_sdl *s)
 static double menu_age(const nmd_sdl *s)
 {
     return (double)(SDL_GetPerformanceCounter() - s->menu_t0) / (double)SDL_GetPerformanceFrequency();
+}
+/* Seconds since the menu was opened (a page shown keeps it). */
+static double open_age(const nmd_sdl *s)
+{
+    return (double)(SDL_GetPerformanceCounter() - s->open_t0) / (double)SDL_GetPerformanceFrequency();
 }
 static float ease(double t, double d, double u)
 {
@@ -940,11 +947,12 @@ static void draw_menu(nmd_sdl *s)
     int px = oh / 28 > 12 ? oh / 28 : 12;
     s->font = hud_font_get(r, s->font, px);
     s->font_small = hud_font_get(r, s->font_small, px * 3 / 4 > 10 ? px * 3 / 4 : 10);
-    double age = menu_age(s);
+    double age = menu_age(s), oage = open_age(s);   /* the page's elements; the title and status (once) */
     float an = 1, dy = 0;                               /* the element drawn: its fade and drop */
     float pb = s->menu_page ? bar_progress(s) : 0, fa = 1;   /* into the bar; an element's fade for it */
 #define SETC(R_, G_, B_, A_) SDL_SetRenderDrawColor(r, R_, G_, B_, (Uint8)((A_) * an * fa))
 #define ANIM(delay) do { an = ease(age, (delay), 0.22); dy = -(1 - an) * (float)px * 0.9f; } while (0)
+#define ANIM_OPEN(delay) do { an = ease(oage, (delay), 0.22); dy = -(1 - an) * (float)px * 0.9f; } while (0)
     if (s->font && s->font_small) {
         slots_read(s);
         menu_item it[96];
@@ -955,7 +963,7 @@ static void draw_menu(nmd_sdl *s)
         const char *label;
         /* the place, top centre */
         if (s->place_tex) {                             /* the game's title, top left, at its scale */
-            ANIM(0.05);
+            ANIM_OPEN(0.05);
             /* its main text as tall as the status at the right (drawn at the game's whole
              * scale), their tops level; else half the game's scale */
             float k = (float)oh / 224.0f / 2.0f, top = pad;
@@ -972,7 +980,7 @@ static void draw_menu(nmd_sdl *s)
             char place[64] = "";
             s->place(place, sizeof place);
             if (place[0]) {                             /* fading in, coming down */
-                ANIM(0.05);
+                ANIM_OPEN(0.05);
                 SETC(255, 230, 90, 255);
                 text_mid(r, s->font, (float)ow / 2, pad * 0.8f + dy, place);
             }
@@ -980,7 +988,7 @@ static void draw_menu(nmd_sdl *s)
         /* the game being played: its first counter (Sonic 1: the lives) at the top right,
          * the icon and the number as tall, as the slots show them */
         if (s->status_tex) {                            /* as the game draws it, at its size */
-            ANIM(0.05);
+            ANIM_OPEN(0.05);
             float k = floorf((float)oh / 224.0f + 0.5f);
             if (k < 1) k = 1;
             SDL_FRect b = { (float)ow - pad - (float)s->status_w * k, pad + dy, (float)s->status_w * k, (float)s->status_h * k };
@@ -1002,7 +1010,7 @@ static void draw_menu(nmd_sdl *s)
                 if (s->live_icon) SDL_UpdateTexture(s->live_icon, NULL, now[0].icon, now[0].w * 4);
                 s->font_live = hud_font_get(r, s->font_live, (int)((float)now[0].h * ik / 0.72f));
                 if (s->live_icon && s->font_live) {
-                    ANIM(0.05);
+                    ANIM_OPEN(0.05);
                     char v[16];
                     snprintf(v, sizeof v, "%d", now[0].value);
                     float iw = (float)now[0].w * ik, ih = (float)now[0].h * ik, gw = pad * 0.4f;
@@ -1245,6 +1253,7 @@ static void draw_menu(nmd_sdl *s)
     }
 #undef SETC
 #undef ANIM
+#undef ANIM_OPEN
     SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE);
     SDL_SetRenderDrawColor(r, 0, 0, 0, 255);
     SDL_RenderSetLogicalSize(r, s->tex_w > 320 ? s->tex_w : 320, s->tex_h);
@@ -1419,7 +1428,7 @@ static void draw(nmd_sdl *s, const uint32_t *argb, int width, int height)
     SDL_RenderCopy(s->renderer, s->texture, &src, &dst);
     float pb = s->menu_open && s->menu_page ? bar_progress(s) : 0;
     if (s->menu_open && pb < 1) {                       /* behind the menu: the picture blurred, */
-        float fade = ease(menu_age(s), 0, 0.18) * (1 - pb);   /* fading in (out into the bar) */
+        float fade = ease(open_age(s), 0, 0.18) * (1 - pb);   /* fading in (out into the bar) */
         draw_blur(s, argb, width, height, k);
         if (s->blur_tex) {
             SDL_SetTextureBlendMode(s->blur_tex, SDL_BLENDMODE_BLEND);
