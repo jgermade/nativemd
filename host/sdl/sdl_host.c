@@ -992,7 +992,7 @@ static void draw_menu(nmd_sdl *s)
             float k = floorf((float)oh / 224.0f + 0.5f);
             if (k < 1) k = 1;
             SDL_FRect b = { (float)ow - pad - (float)s->status_w * k, pad + dy, (float)s->status_w * k, (float)s->status_h * k };
-            SDL_SetTextureAlphaMod(s->status_tex, (Uint8)(255 * an * (1 - pb)));
+            SDL_SetTextureAlphaMod(s->status_tex, (Uint8)(255 * an));   /* kept in the bar too */
             SDL_RenderCopyF(r, s->status_tex, NULL, &b);
         } else if (s->counters) {
             static nmd_counter now[2];
@@ -1053,8 +1053,10 @@ static void draw_menu(nmd_sdl *s)
          * A page: its title below the game's title card and status, then its rows between
          * two white lines, scrolled (smoothly) so that the selected one is in view. Into the
          * reduced bar the lines close on the selected row as it moves down to its place above
-         * the note; the others move with it and fade, as does everything but the bar; what is
-         * outside the lines is cut. Out of the bar, the same backwards.
+         * the note, and fade; the others move with it and fade, as does everything but the bar,
+         * the note, the keys and the status (top right); the bar's dark ground grows to the
+         * window's width and down to its bottom, under the note and the keys. What is outside
+         * the lines is cut. Out of the bar, the same backwards.
          */
         float note_y = (float)oh - pad - sl * 1.2f - lh * 1.1f;
         if (s->menu_page) {
@@ -1082,16 +1084,19 @@ static void draw_menu(nmd_sdl *s)
             SETC(255, 230, 90, 255);
             text_mid(r, s->font, (float)ow / 2, ytitle + dy, s->menu_page == 1 ? "Graphic options" : "Mods");
             fa = 1;
-            if (pb > 0) {                               /* the bar's ground, for reading it on the game */
-                SDL_SetRenderDrawColor(r, 10, 12, 24, (Uint8)(170 * pb));
-                float bx = (cx - pad * 0.5f) * (1 - pb), bw = (colw + pad) + ((float)ow - colw - pad) * pb;   /* to the window's width */
-                SDL_FRect band = { bx, ltop, bw, lbot - ltop };
+            if (pb > 0) {                               /* the bar's ground, for reading it on the game: */
+                SDL_SetRenderDrawColor(r, 10, 12, 24, (Uint8)(170 * pb));   /* to the window's width */
+                float bx = (cx - pad * 0.5f) * (1 - pb), bw = (colw + pad) + ((float)ow - colw - pad) * pb;
+                float bb = lbot + ((float)oh - lbot) * pb;   /* and down to its bottom: the note and the keys on it */
+                SDL_FRect band = { bx, ltop, bw, bb - ltop };
                 SDL_RenderFillRectF(r, &band);
             }
-            SETC(245, 245, 250, 255);                   /* the white lines */
+            fa = 1 - pb;                                /* the white lines: not in the bar */
+            SETC(245, 245, 250, 255);
             SDL_FRect l1 = { cx - pad * 0.5f, ltop + dy, colw + pad, 1.5f }, l2 = { cx - pad * 0.5f, lbot, colw + pad, 1.5f };
             SDL_RenderFillRectF(r, &l1);
             SDL_RenderFillRectF(r, &l2);
+            fa = 1;
             SDL_Rect clip = { 0, (int)(ltop + 2), ow, (int)(lbot - ltop - 2) };   /* the rows within them */
             if (clip.h > 0) SDL_RenderSetClipRect(r, &clip);
             for (int i = 0; i < n; i++) {
