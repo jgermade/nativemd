@@ -1054,7 +1054,7 @@ static void draw_menu(nmd_sdl *s)
         float slots_h = lh * 0.95f + th + sl * 0.4f + 16.0f * (floorf(tw / 120.0f) < 1 ? 1 : floorf(tw / 120.0f));   /* place, picture, counters */
         int headers = 0;
         for (int i = 0; i < n; i++) headers += it[i].kind == M_HEADER;
-        float title_h = s->menu_page ? lh * 1.4f : 0;
+        float title_h = s->menu_page ? lh * 1.6f : 0;
         float h = title_h + (float)(n - (has_slots ? 1 : 0)) * lh + (float)headers * lh * 0.2f + (has_slots ? slots_h + lh * 1.2f : 0);
         float y = ((float)oh - h) / 2, cx = ((float)ow - colw) / 2;
         if (y < pad * 2.5f) y = pad * 2.5f;
@@ -1062,6 +1062,9 @@ static void draw_menu(nmd_sdl *s)
             ANIM(0.08);
             SETC(255, 230, 90, 255);
             text_mid(r, s->font, (float)ow / 2, y + dy, s->menu_page == 1 ? "Graphic options" : "Mods");
+            SETC(245, 245, 250, 255);                   /* a white line below it, the table's width */
+            SDL_FRect line = { cx - pad * 0.5f, y + dy + lh * 0.85f, colw + pad, 1.5f };
+            SDL_RenderFillRectF(r, &line);
             y += title_h;
         }
         for (int i = 0; i < n; i++) {
@@ -1151,17 +1154,35 @@ static void draw_menu(nmd_sdl *s)
                 y += lh - dy;
                 continue;
             }
-            if (sel) SETC(255, 230, 90, 255);           /* the selected one in yellow */
-            else SETC(245, 245, 250, 255);
+            /* the selected option: its label on the title card's oval's light blue, its value
+             * between yellow arrows pointing outwards */
+            if (sel) {                                  /* on the oval's light blue, dark text */
+                float lw2 = hud_text_width(s->font, label), fh = hud_line_height(s->font);
+                SETC(146, 146, 255, 255);
+                SDL_FRect bg = { cx - pad * 0.4f, y - fh * 0.08f, lw2 + pad * 0.8f, fh * 1.12f };
+                SDL_RenderFillRectF(r, &bg);
+                SETC(16, 18, 60, 255);
+            } else SETC(245, 245, 250, 255);
             hud_text_draw(r, s->font, cx, y, label);
             float vx = cx + colw - arrow - vw;          /* the value, centred in its space */
             bool def = menu_default(s, it[i]);
-            if (def) SETC(245, 245, 250, 255);
+            if (def) SETC(245, 245, 250, 255);          /* white: the default; yellow: another */
             else SETC(255, 230, 90, 255);
             text_mid(r, s->font, vx + vw / 2, y, value);
+            if (sel) {
+                float w = hud_text_width(s->font, value), mx = vx + vw / 2;
+                SETC(255, 230, 90, 255);
+                hud_text_draw(r, s->font, mx - w / 2 - arrow, y, "<");
+                hud_text_draw(r, s->font, mx + w / 2 + pad * 0.6f, y, ">");
+            }
             y += lh - dy;
         }
         an = ease(age, 0.12 + 0.035 * n, 0.22);         /* the note and the keys last */
+        if (s->menu_page) {                             /* a white line below the table */
+            SETC(245, 245, 250, 255);
+            SDL_FRect line = { cx - pad * 0.5f, y - lh * 0.15f, colw + pad, 1.5f };
+            SDL_RenderFillRectF(r, &line);
+        }
         /* the note (or a save / load's outcome) and the keys, at the bottom */
         const char *note = it[s->menu_sel].kind == M_OPTION ? s->options[it[s->menu_sel].option].note : NULL;
         if (s->save_msg[0]) note = s->save_msg;
