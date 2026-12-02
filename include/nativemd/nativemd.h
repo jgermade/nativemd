@@ -181,6 +181,17 @@ void nmd_pack_pattern_variants(const uint8_t pattern[32], int palette, int n, co
 /* The variants picked by the cell's column only: every cell of a column of the plane draws the
  * same one (e.g. something that runs down the column across tiles: one variant all along). */
 void nmd_pack_variants_by_column(const uint8_t pattern[32], int palette, bool on);
+/*
+ * A column signal (NULL: none): where the tile is in a plane, its pixel at the plane's
+ * (x, y) takes the colour index signal[x mod 8][(y + offset[x]) mod 32], offset being the
+ * plane's per-column offsets (nmd_pack_column_offsets; 0 until set). The tile's own pixels
+ * are not used: something that runs down columns across tiles with no seam (it is read at
+ * the plane's height), each column moved on its own by its offset (e.g. streams falling at
+ * their own speeds: the game changes the offsets each frame). Alphas by index apply.
+ */
+void nmd_pack_column_signal(const uint8_t pattern[32], int palette, const uint8_t signal[8][32]);
+/* Plane 0 (A) or 1 (B): an offset (rows) for each of its 512 pixel columns. */
+void nmd_pack_column_offsets(int plane, const uint8_t offsets[512]);
 /* nmd_pack_alpha with one alpha per colour index 0-15 (e.g. highlights opaque, the rest see-through). */
 void nmd_pack_alphas(const uint8_t pattern[32], int palette, const uint8_t alpha[16]);
 void nmd_pack_image(const uint8_t pattern[32], int palette, const uint32_t argb[64]);

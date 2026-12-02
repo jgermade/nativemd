@@ -26,6 +26,8 @@ typedef struct pack_entry {
     uint8_t  repl[4][32];       /* has_pattern: the pattern(s) drawn instead (4 bits a pixel) */
     uint8_t  variants;          /* how many (1-4): a cell picks one by its place */
     bool     by_column;         /* the place is the cell's column only (a column of cells: one variant) */
+    bool     has_signal;        /* column signal: the colour from signal[], by plane position */
+    uint8_t  signal[8][32];
     uint8_t  hblend;            /* layers (NMD_PACK_*) where the picture is blended across columns */
     uint32_t image[64];         /* 0xAARRGGBB, row-major, unflipped */
 } pack_entry;
@@ -154,8 +156,14 @@ static unsigned place_hash(unsigned place, bool by_column)
     return h;
 }
 
-unsigned pack_entry_index(const pack_entry *e, unsigned p, unsigned row, unsigned col, unsigned place)
+static uint8_t column_offset[2][512];                   /* nmd_pack_column_offsets, per plane */
+
+unsigned pack_entry_index(const pack_entry *e, unsigned p, unsigned row, unsigned col, unsigned place, int ax, int ay)
 {
+    if (e->has_signal && ax >= 0) {                     /* a plane pixel (ax, ay): the column's signal */
+        unsigned w = (place >> 16) & 1;
+        return e->signal[ax & 7][((unsigned)ay + column_offset[w][ax & 511]) & 31];
+    }
     if (!e->has_pattern) return p;
     unsigned v = e->variants > 1 ? place_hash(place, e->by_column) % e->variants : 0;
     uint8_t b = e->repl[v][(row & 7) * 4 + ((col & 7) >> 1)];
@@ -180,6 +188,19 @@ void nmd_pack_pattern_variants(const uint8_t pattern[32], int palette, int n, co
     e->variants = (uint8_t)n;
     for (int i = 0; i < n; i++) memcpy(e->repl[i], replacements[i], 32);
     invalidate();
+}
+
+void nmd_pack_column_signal(const uint8_t pattern[32], int palette, const uint8_t signal[8][32])
+{
+    pack_entry *e = add(pattern, palette);
+    e->has_signal = signal != NULL;
+    if (signal) memcpy(e->signal, signal, sizeof e->signal);
+    invalidate();
+}
+
+void nmd_pack_column_offsets(int plane, const uint8_t offsets[512])
+{
+    if (plane == 0 || plane == 1) memcpy(column_offset[plane], offsets, 512);
 }
 
 void nmd_pack_variants_by_column(const uint8_t pattern[32], int palette, bool on)

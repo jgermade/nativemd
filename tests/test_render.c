@@ -258,6 +258,24 @@ static void test_pack(void)
     nmd_run_frames(1);
     CHECK(pixel(0, 32) == pixel(0, 40), "pack: variants by column: %08X %08X", pixel(0, 32), pixel(0, 40));
 
+    /* A column signal: plane B's cells (0, 4) and (0, 5) with the tile; column 0's signal
+     * colour 3 (red) at rows 32-39, 4 (green) at 40-47, the rest 2; an offset of 8 on
+     * column 0 shifts it up by a cell. */
+    static uint8_t sig[8][32];
+    memset(sig, 2, sizeof sig);
+    for (int r = 0; r < 8; r++) { sig[0][r] = 3; sig[0][8 + r] = 4; }   /* rows 32-39 = 0-7 mod 32 */
+    nmd_pack_column_signal(green, -1, (const uint8_t (*)[32])sig);
+    nmd_run_frames(1);
+    CHECK(pixel(0, 32) == RED && pixel(0, 40) == GREEN && pixel(1, 32) == 0xFF000000u,
+          "pack: column signal: %08X %08X %08X", pixel(0, 32), pixel(0, 40), pixel(1, 32));
+    static uint8_t offs[512];
+    offs[0] = 8;
+    nmd_pack_column_offsets(1, offs);
+    nmd_run_frames(1);
+    CHECK(pixel(0, 32) == GREEN && pixel(1, 32) == 0xFF000000u, "pack: column offsets: %08X", pixel(0, 32));
+    offs[0] = 0;
+    nmd_pack_column_offsets(1, offs);
+
     nmd_pack_clear();
     nmd_run_frames(1);
     CHECK(pixel(0, 0) == GREEN && pixel(16, 0) == RED && !nmd_pack_active(), "pack: cleared");
