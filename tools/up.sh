@@ -127,34 +127,45 @@ DEF_TAG=sonic1-definitive-inferno
 # A release asset of nativemd-internal: fetch_asset TAG PATTERN MD5 OUT (true when OUT is
 # there and its md5 is MD5). The token: GITHUB_TOKEN, gh's, or git's for github.com.
 OWNER_REPO=$(echo "$REPO" | sed -E 's#^(https://github.com/|git@github.com:)##; s#\.git$##')
-TOKEN=""
-gh_token() {
-    [ -n "$TOKEN" ] && return 0
-    TOKEN="${GITHUB_TOKEN:-}"
-    [ -z "$TOKEN" ] && command -v gh > /dev/null && TOKEN="$(gh auth token 2> /dev/null || true)"
-    [ -z "$TOKEN" ] && TOKEN="$(printf 'protocol=https\nhost=github.com\n\n' |
+# The tokens to try, in order: GITHUB_TOKEN, gh's, git's for github.com (each may belong to
+# another account: the first that can read the release is used).
+tokens() {
+    [ -n "${GITHUB_TOKEN:-}" ] && printf 'GITHUB_TOKEN %s\n' "$GITHUB_TOKEN"
+    if command -v gh > /dev/null; then
+        local t u; t="$(gh auth token 2> /dev/null || true)"
+        [ -n "$t" ] && printf 'gh %s\n' "$t"
+        # gh's other accounts on github.com (gh auth login can hold several; one is active)
+        for u in $(gh auth status --hostname github.com 2>&1 | sed -n 's/.*account \([^ ]*\).*/\1/p'); do
+            t="$(gh auth token --hostname github.com --user "$u" 2> /dev/null || true)"
+            [ -n "$t" ] && printf 'gh:%s %s\n' "$u" "$t"
+        done
+    fi
+    local g; g="$(printf 'protocol=https\nhost=github.com\n\n' |
         GIT_TERMINAL_PROMPT=0 git credential fill 2> /dev/null | sed -n 's/^password=//p' || true)"
-    [ -n "$TOKEN" ]
+    [ -n "$g" ] && printf 'git %s\n' "$g"
+    return 0
 }
 md5_of() { python3 -c 'import hashlib,sys; print(hashlib.md5(open(sys.argv[1],"rb").read()).hexdigest())' "$1"; }
 fetch_asset() {
-    local tag="$1" pat="$2" md5="$3" out="$4" tmp="$4.part" asset
-    rm -f "$tmp"
-    if gh_token; then
-        asset=$(curl -fsSL -H "Authorization: Bearer $TOKEN" \
-                "https://api.github.com/repos/$OWNER_REPO/releases/tags/$tag" |
+    local tag="$1" pat="$2" md5="$3" out="$4" tmp="$4.part" asset src tok tried=""
+    while read -r src tok; do
+        rm -f "$tmp"
+        asset=$(curl -fsSL -H "Authorization: Bearer $tok" \
+                "https://api.github.com/repos/$OWNER_REPO/releases/tags/$tag" 2> /dev/null |
                 python3 -c 'import json,sys,fnmatch
 a=[x["url"] for x in json.load(sys.stdin)["assets"] if fnmatch.fnmatch(x["name"], sys.argv[1])]
 print(a[0] if a else "")' "$pat" 2> /dev/null || true)
-        [ -n "$asset" ] && curl -fsSL -H "Authorization: Bearer $TOKEN" \
+        [ -n "$asset" ] && curl -fsSL -H "Authorization: Bearer $tok" \
             -H "Accept: application/octet-stream" -o "$tmp" "$asset" 2> /dev/null || true
-    fi
-    if [ -f "$tmp" ] && [ "$(md5_of "$tmp")" = "$md5" ]; then mv "$tmp" "$out"; return 0; fi
+        if [ -f "$tmp" ] && [ "$(md5_of "$tmp")" = "$md5" ]; then mv "$tmp" "$out"; return 0; fi
+        tried="$tried${tried:+, }$src"
+    done < <(tokens)
     rm -f "$tmp"
-    if [ -z "$TOKEN" ]; then
+    if [ -z "$tried" ]; then
         echo "up: no GitHub token for release $tag (set GITHUB_TOKEN, or gh auth login, or clone over HTTPS once)" >&2
     else
-        echo "up: release $tag of $OWNER_REPO could not be fetched with the token found" >&2
+        echo "up: release $tag of $OWNER_REPO: no token tried ($tried) can read it" \
+             "(another account? gh auth switch / gh auth login, or GITHUB_TOKEN with access to $OWNER_REPO)" >&2
     fi
     return 1
 }

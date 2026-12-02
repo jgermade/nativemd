@@ -862,7 +862,8 @@ static void frame_delay(nmd_sdl *s, uint64_t now)
     double period_ms = s->display_hz > 0 ? 1000.0 / s->display_hz : s->frame_s * 1000.0;
     if (s->fd_vblank) {
         double since = (double)(now - s->fd_vblank) * 1000.0 / (double)freq;
-        if (since > period_ms * 1.5) {                  /* missed a refresh */
+        /* since the last frame's last present: vsync_every refreshes when none is missed */
+        if (since > period_ms * (s->vsync_every - 1 + 1.5)) {   /* missed a refresh */
             s->fd_misses++;
             s->fd_good = 0;
             if (s->fd_margin_ms < period_ms - 2) s->fd_margin_ms += 1.0;
