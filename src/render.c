@@ -386,8 +386,9 @@ void nmd_wide_blank(unsigned left, unsigned right)
  * four layers (B, A with the window, the top sprite, the sprite under a translucent one)
  * with every pixel's colour as that line shows it (mid-screen palette and scroll changes
  * kept), priority, transparency and element; at the frame's end (nmd_render_finish):
- * - soft edges (1): an element's pixels next to a pixel not of it get partial transparency
- *   over what is behind them, composed again at the console's resolution;
+ * - soft edges (1): the steps of each element's outline filled outward: a pixel behind an
+ *   element on two sides at a right angle takes part of its colour (the element itself
+ *   untouched, its outline whole);
  * - 2x / 3x / 4x: each layer scaled with EPX (Scale2x / Scale3x; 4x = 2x twice), a pixel's
  *   neighbours "the same" only when of the same element and colour (empty = empty): corners
  *   and diagonals of each element rounded inside its own outline, then composed pixel by
@@ -488,21 +489,54 @@ static void finish(void)
     unsigned width = vdp_width(), lines = vdp_active_lines();
     if (lines > NMD_FB_HEIGHT) lines = NMD_FB_HEIGHT;
     if (smoothing == 1) {                               /* soft edges */
-        static lp tmp[4];
+        /* Each pixel's front element (the first layer in the VDP's order: rank 0 = a
+         * priority sprite .. 5 = plane B, 6 = the backdrop) and its composed colour. A
+         * pixel with an element in front of it on two sides at a right angle (a step of
+         * that element's outline) takes part of their colour: 2 sides 40 %, 3 sides 60 %.
+         * The elements themselves are not changed: their outlines stay whole and opaque. */
+        static uint8_t rank[NMD_FB_HEIGHT][NMD_FB_WIDTH], eid[NMD_FB_HEIGHT][NMD_FB_WIDTH];
+        static uint32_t col[NMD_FB_HEIGHT][NMD_FB_WIDTH];
+        for (unsigned y = 0; y < lines; y++)
+            for (unsigned x = 0; x < width; x++) {
+                rank[y][x] = 7; eid[y][x] = 0;
+                col[y][x] = nmd_fb[y * NMD_FB_WIDTH + x];
+                if (lay_kind[y] || x < lay_blank[y][0] || x >= width - lay_blank[y][1]) continue;
+                const lp *L[4] = { &lay[0][y][x], &lay[1][y][x], &lay[2][y][x], &lay[3][y][x] };
+                static const int order[6] = { 2, 1, 0, 2, 1, 0 };   /* S, A, B (S2 under S) */
+                rank[y][x] = 6;
+                for (int i = 0; i < 6; i++) {
+                    const lp *q = L[order[i]];
+                    if (q->id && (q->pri != 0) == (i < 3)) { rank[y][x] = (uint8_t)i; eid[y][x] = q->id; break; }
+                }
+            }
         for (unsigned y = 0; y < lines; y++) {
             if (lay_kind[y]) continue;
             uint32_t *row = nmd_fb + y * NMD_FB_WIDTH;
-            for (unsigned x = lay_blank[y][0]; x < width - lay_blank[y][1]; x++) {
-                for (int l = 0; l < 4; l++) {
-                    tmp[l] = lay[l][y][x];
-                    if (!tmp[l].id || l == 0) continue;     /* plane B: nothing of the game behind */
-                    bool edge = (x && lay[l][y][x - 1].id != tmp[l].id) ||
-                                (x + 1 < width && lay[l][y][x + 1].id != tmp[l].id) ||
-                                (y && !lay_kind[y - 1] && lay[l][y - 1][x].id != tmp[l].id) ||
-                                (y + 1 < lines && !lay_kind[y + 1] && lay[l][y + 1][x].id != tmp[l].id);
-                    if (edge) tmp[l].tr = (uint8_t)(255 - (255 - tmp[l].tr) * 160 / 255);
+            for (unsigned x = 0; x < width; x++) {
+                if (rank[y][x] == 7) continue;
+                /* neighbours: left, right, up, down */
+                int nx[4] = { (int)x - 1, (int)x + 1, (int)x, (int)x }, ny[4] = { (int)y, (int)y, (int)y - 1, (int)y + 1 };
+                bool front[4] = { false };
+                uint8_t who = 0;
+                for (int k = 0; k < 4; k++) {
+                    if (nx[k] < 0 || nx[k] >= (int)width || ny[k] < 0 || ny[k] >= (int)lines) continue;
+                    uint8_t r = rank[ny[k]][nx[k]], id = eid[ny[k]][nx[k]];
+                    if (r >= rank[y][x] || !id || id == eid[y][x]) continue;
+                    if (who && id != who) continue;     /* one element: the first found */
+                    who = id;
+                    front[k] = true;
                 }
-                row[x] = compose_lp(&tmp[0], &tmp[1], &tmp[2], &tmp[3], lay_backdrop[y]);
+                bool corner = (front[0] || front[1]) && (front[2] || front[3]);
+                if (!corner) continue;
+                unsigned n = 0, sum[3] = { 0, 0, 0 };
+                for (int k = 0; k < 4; k++)
+                    if (front[k]) {
+                        uint32_t c = col[ny[k]][nx[k]];
+                        sum[0] += (c >> 16) & 0xFF; sum[1] += (c >> 8) & 0xFF; sum[2] += c & 0xFF;
+                        n++;
+                    }
+                uint32_t avg = 0xFF000000u | (sum[0] / n) << 16 | (sum[1] / n) << 8 | sum[2] / n;
+                row[x] = blend(avg, col[y][x], n >= 3 ? 153 : 102);
             }
         }
         return;
