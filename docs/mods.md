@@ -231,3 +231,14 @@ frame runs (before the first frame: the game starts there instead of at reset).
 - Tests: test_savestate (hello: save, run, load, run: the same state and picture; a fresh
   machine loading before its first frame; refusals), hello_savestate_* through the hybrid
   runner. Sonic 1: check.sh's savestate section.
+
+## Another game's Sonic: Sonic 1 Definitive's sprites (client mod, 2026-12-02)
+
+Asked by the user, in the Sonic 1 client (`sonic_sprites.c`): Sonic drawn with the sprites
+of the hack Sonic 1 Definitive (SHC 2021), read at run time from the player's own image
+(`--mod sonic-sprites=FILE`), never shipped. Sonic 1's logic stays: its animations choose
+its 88 frames, each drawn as the hack's frame of the same pose (a table from the two
+games' animation scripts). Engine-wise nothing new: the client swaps the tiles it copies
+into Sonic's buffer and the pieces BuildSprites reads (from its own data, off the bus),
+and optionally Sonic's palette. A general pattern for "another game's character": art
+and mappings read from a file the player owns, mapped onto the original frame numbers.
