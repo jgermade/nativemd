@@ -207,6 +207,7 @@ void nmd_pack_column_signal_mask(const uint8_t pattern[32], int palette, uint16_
 void nmd_pack_column_offsets(int plane, const uint8_t offsets[512]);
 /* nmd_pack_alpha with one alpha per colour index 0-15 (e.g. highlights opaque, the rest see-through). */
 void nmd_pack_alphas(const uint8_t pattern[32], int palette, const uint8_t alpha[16]);
+/* argb NULL: the entry's image dropped (its pattern and alphas apply again). */
 void nmd_pack_image(const uint8_t pattern[32], int palette, const uint32_t argb[64]);
 /*
  * Where the tile is (its empty pixels included) and nothing opaque of another tile is in

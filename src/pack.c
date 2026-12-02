@@ -99,8 +99,8 @@ void nmd_pack_alphas(const uint8_t pattern[32], int palette, const uint8_t alpha
 void nmd_pack_image(const uint8_t pattern[32], int palette, const uint32_t argb[64])
 {
     pack_entry *e = add(pattern, palette);
-    e->has_image = true;
-    memcpy(e->image, argb, sizeof e->image);
+    e->has_image = argb != NULL;                        /* NULL: the entry's image dropped */
+    if (argb) memcpy(e->image, argb, sizeof e->image);
     invalidate();
 }
 
