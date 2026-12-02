@@ -332,7 +332,7 @@ static uint32_t blend(uint32_t over, uint32_t under, unsigned alpha)
 /* Returns whether a pixel was blended across columns (hblend): the line then differs from
  * its layers composed pixel by pixel. */
 static bool compose_blended(uint32_t *row, unsigned width, const px *a, const px *b, const px *s,
-                            const px *s2, uint32_t backdrop)
+                            const px *s2, uint32_t backdrop, uint8_t *fx_out)
 {
     static bool soft[NMD_FB_WIDTH];
     bool any_soft = false;
@@ -347,6 +347,7 @@ static bool compose_blended(uint32_t *row, unsigned width, const px *a, const px
         }
         soft[x] = fx;
         any_soft |= fx;
+        if (fx_out) fx_out[x] = fx;
         unsigned k = 0;                                 /* the first opaque layer */
         while (k < n && l[k]->tr) k++;
         uint32_t c = k < n ? (l[k]->argb ? l[k]->argb : rgb(V.cram[l[k]->col])) : backdrop;
@@ -403,8 +404,8 @@ void nmd_wide_blank(unsigned left, unsigned right)
  *   neighbours "the same" only when of the same element and colour (empty = empty): corners
  *   and diagonals of each element rounded inside its own outline, then composed pixel by
  *   pixel at that resolution with the VDP's priorities and the packs' transparency.
- * Lines with the display off or in mode 4 stay flat (the backdrop or black). Not kept in the
- * smoothed picture: an art pack's horizontal blend (hblend). */
+ * Lines with the display off or in mode 4 stay flat (the backdrop or black). Pixels an art
+ * pack blends across columns (hblend: lay_fx) are kept as drawn, not smoothed. */
 typedef struct { uint32_t c; uint8_t id, pri, tr; } lp;   /* id 0: empty */
 static lp lay[4][NMD_FB_HEIGHT][NMD_FB_WIDTH];          /* B, A, S, S2 */
 static uint32_t lay_backdrop[NMD_FB_HEIGHT];
@@ -415,6 +416,7 @@ static unsigned hi_scale = 1, hi_width, hi_height;      /* the last finished pic
 
 static bool lay_used[4];                                /* a layer had a pixel this frame */
 static bool lay_hblend[NMD_FB_HEIGHT];                  /* the line had hblended pixels */
+static uint8_t lay_fx[NMD_FB_HEIGHT][NMD_FB_WIDTH];     /* which (valid where lay_hblend) */
 static uint8_t lay_edge[NMD_FB_HEIGHT][NMD_FB_WIDTH];   /* find_edges: bit l, layer l has an edge */
 static void keep_layers(unsigned line, unsigned width, const px *b, const px *a, const px *s,
                         const px *s2, uint32_t backdrop)
@@ -872,6 +874,7 @@ static void finish(void)
             for (unsigned x = lay_blank[y][0]; x < width - lay_blank[y][1]; x++) {
                 unsigned edge = lay_edge[y][x];         /* the layers with an edge here */
                 if (!edge) continue;                    /* the 1x pixel as drawn */
+                if (lay_hblend[y] && lay_fx[y][x]) continue;   /* blended across columns: as drawn */
                 static const lp none;
                 const lp *E[4];
                 for (int l = 0; l < 4; l++) E[l] = lay_used[l] ? &lay[l][y][x] : &none;
@@ -930,8 +933,9 @@ static void finish(void)
             const lp *E[4];
             for (int l = 0; l < 4; l++) E[l] = lay_used[l] ? &lay[l][sy][sx] : &none;
             bool blank = sx < lay_blank[sy][0] || sx >= width - lay_blank[sy][1];
-            unsigned edge = blank ? 0 : lay_edge[sy][sx];
-            uint32_t ce = blank || !lay_hblend[sy] ? src[sx] : compose_lp(E[0], E[1], E[2], E[3], lay_backdrop[sy]);
+            bool fx = lay_hblend[sy] && lay_fx[sy][sx];    /* blended across columns: as drawn */
+            unsigned edge = blank || fx ? 0 : lay_edge[sy][sx];
+            uint32_t ce = blank || fx || !lay_hblend[sy] ? src[sx] : compose_lp(E[0], E[1], E[2], E[3], lay_backdrop[sy]);
             if (!edge) {
                 for (unsigned j = 0; j < k; j++)
                     for (unsigned i = 0; i < k; i++) o[j * hw + i] = ce;
@@ -1010,7 +1014,7 @@ void vdp_render_line(unsigned line)
     draw_sprites(line, s, pack ? s2 : NULL, width);
     if (smoothing) keep_layers(line, width, b, a, s, pack ? s2 : NULL, backdrop);
     lay_hblend[line] = false;
-    if (pack && line_packed) lay_hblend[line] = compose_blended(row, width, a, b, s, s2, backdrop);
+    if (pack && line_packed) lay_hblend[line] = compose_blended(row, width, a, b, s, s2, backdrop, smoothing ? lay_fx[line] : NULL);
     else for (unsigned x = 0; x < width; x++) {
         const px *top;
         if      (s[x].col && s[x].pri) top = &s[x];
