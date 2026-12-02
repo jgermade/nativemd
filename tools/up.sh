@@ -11,6 +11,8 @@
 #            nativemd checkout is on) | any other branch name of nativemd-internal;
 #            git:VERSION (e.g. git:same): the same, over SSH (git@github.com:...), for
 #            accounts whose git has no HTTPS credentials for the private repository
+# Sonic 1 also fetches Sonic 1 Definitive's image (a release asset of nativemd-internal) for
+# the client's sprites mod, when gh or GITHUB_TOKEN can reach it.
 # Environment: INTERNAL_REPO (clone URL), INTERNAL_DIR (default ./internal),
 #              UP_ARGS (extra s1-play options, e.g. "--scale 4 --fullscreen").
 # The clone in INTERNAL_DIR is yours to edit: with local changes it is not switched or
@@ -105,5 +107,33 @@ if ! cmake --build "$W/build-up" --target s1-play; then
     fi
     exit 2
 fi
+# Sonic 1 Definitive's sprites (the client's sonic-sprites mod): its image, a release asset
+# of nativemd-internal (tag sonic1-definitive-inferno), fetched once into work/s1 with gh or
+# with GITHUB_TOKEN; without either (or a client without the mod), played without it.
+DEF_TAG=sonic1-definitive-inferno
+DEF_MD5=5303e3ea5bc1a08b05c5cb52dda0d115
+DEF="$W/s1/s1definitive.bin"
+DEF_ARGS=()
+if grep -q 'sonic-sprites-file=' "$DIR/sonic1/src/mods.c" 2>/dev/null; then
+    if [ ! -f "$DEF" ]; then
+        TMP="$DEF.part"; rm -f "$TMP"
+        OWNER_REPO=$(echo "$REPO" | sed -E 's#^(https://github.com/|git@github.com:)##; s#\.git$##')
+        if command -v gh > /dev/null && gh release download "$DEF_TAG" -R "$OWNER_REPO" -p '*.bin' -O "$TMP" 2> /dev/null; then :
+        elif [ -n "${GITHUB_TOKEN:-}" ]; then
+            ASSET=$(curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" \
+                    "https://api.github.com/repos/$OWNER_REPO/releases/tags/$DEF_TAG" |
+                    python3 -c 'import json,sys; print(json.load(sys.stdin)["assets"][0]["url"])' 2> /dev/null || true)
+            [ -n "$ASSET" ] && curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" \
+                -H "Accept: application/octet-stream" -o "$TMP" "$ASSET" || true
+        fi
+        if [ -f "$TMP" ] && [ "$(md5sum "$TMP" | cut -d' ' -f1)" = "$DEF_MD5" ]; then
+            mv "$TMP" "$DEF"; echo "up: Sonic 1 Definitive's image fetched (release $DEF_TAG)"
+        else
+            rm -f "$TMP"
+            echo "up: Sonic 1 Definitive's sprites not available (release $DEF_TAG: needs gh logged in, or GITHUB_TOKEN)" >&2
+        fi
+    fi
+    [ -f "$DEF" ] && DEF_ARGS=(--mod "sonic-sprites-file=$DEF")
+fi
 # shellcheck disable=SC2086
-exec "$W/build-up/s1-play" "$W/s1/s1built.bin" ${UP_ARGS:-}
+exec "$W/build-up/s1-play" "$W/s1/s1built.bin" ${DEF_ARGS[@]+"${DEF_ARGS[@]}"} ${UP_ARGS:-}
