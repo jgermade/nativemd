@@ -154,7 +154,11 @@ struct nmd_sdl {
     bool                slots_read;          /* slot_tex / slot_name read since the menu opened */
     SDL_Texture        *blur_tex;            /* the picture behind the menu, small and blurred */
     int                 blur_w, blur_h;
-    hud_font           *font_small;          /* the slots' captions */
+    hud_font           *font_small;          /* the hints, the notes' small text */
+    hud_font           *font_count;          /* the slots' counters: digits as tall as the icons */
+    hud_font           *font_live;           /* the game's lives at the top right */
+    SDL_Texture        *live_icon;
+    int                 live_w, live_h;
     uint64_t            menu_t0;             /* the menu (or its page) shown since: its animation */
     char                shot_path[512];      /* NMD_MENU_SHOT: the menu's picture to save (development) */
     double              shot_age;            /* ... at this age of the menu */
@@ -965,6 +969,37 @@ static void draw_menu(nmd_sdl *s)
                 text_mid(r, s->font, (float)ow / 2, pad * 0.8f + dy, place);
             }
         }
+        /* the game being played: its first counter (Sonic 1: the lives) at the top right,
+         * the icon and the number as tall, as the slots show them */
+        if (s->counters) {
+            static nmd_counter now[2];
+            int nc = s->counters(now, 2);
+            if (nc > 0) {
+                float ik = floorf((float)oh / 224.0f / 1.5f);
+                if (ik < 1) ik = 1;
+                if (!s->live_icon || s->live_w != now[0].w || s->live_h != now[0].h) {
+                    if (s->live_icon) SDL_DestroyTexture(s->live_icon);
+                    s->live_icon = SDL_CreateTexture(r, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, now[0].w, now[0].h);
+                    if (s->live_icon) SDL_SetTextureBlendMode(s->live_icon, SDL_BLENDMODE_BLEND);
+                    s->live_w = now[0].w;
+                    s->live_h = now[0].h;
+                }
+                if (s->live_icon) SDL_UpdateTexture(s->live_icon, NULL, now[0].icon, now[0].w * 4);
+                s->font_live = hud_font_get(r, s->font_live, (int)((float)now[0].h * ik / 0.72f));
+                if (s->live_icon && s->font_live) {
+                    ANIM(0.05);
+                    char v[16];
+                    snprintf(v, sizeof v, "%d", now[0].value);
+                    float iw = (float)now[0].w * ik, ih = (float)now[0].h * ik, gw = pad * 0.4f;
+                    float nw = hud_text_width(s->font_live, v), x = (float)ow - pad - nw - gw - iw;
+                    SDL_FRect ib = { x, pad + dy, iw, ih };
+                    SDL_SetTextureAlphaMod(s->live_icon, (Uint8)(255 * an));
+                    SDL_RenderCopyF(r, s->live_icon, NULL, &ib);
+                    SETC(245, 245, 250, 255);
+                    hud_text_draw(r, s->font_live, x + iw + gw, pad + dy + (ih - hud_line_height(s->font_live)) / 2, v);
+                }
+            }
+        }
         /* the column */
         float lw = 0, vw = 0;
         for (int i = 0; i < n; i++) {
@@ -980,7 +1015,7 @@ static void draw_menu(nmd_sdl *s)
         float sgap = pad * 1.2f, tw = ((float)ow * 0.8f - (SAVE_SLOTS - 1) * sgap) / SAVE_SLOTS, th;
         if (tw > (float)oh * 0.2f * 320 / 224) tw = (float)oh * 0.2f * 320 / 224;
         th = tw * 224 / 320;
-        float slots_h = sl * 1.3f + th + sl * 0.4f + 24.0f * floorf(sl / 12.0f + 0.5f);   /* place, picture, counters */
+        float slots_h = lh * 0.95f + th + sl * 0.4f + 16.0f * (floorf(tw / 80.0f) < 1 ? 1 : floorf(tw / 80.0f));   /* place, picture, counters */
         int headers = 0;
         for (int i = 0; i < n; i++) headers += it[i].kind == M_HEADER;
         float title_h = s->menu_page ? lh * 1.4f : 0;
@@ -1006,14 +1041,26 @@ static void draw_menu(nmd_sdl *s)
             if (it[i].kind == M_SLOTS) {                /* the slots: the place, the picture, the counters */
                 y += lh * 0.6f;
                 float x = ((float)ow - (SAVE_SLOTS * tw + (SAVE_SLOTS - 1) * sgap)) / 2;
-                float ty = y + sl * 1.3f;                   /* the pictures' top, the place above */
-                float ik = floorf(sl / 12.0f + 0.5f);       /* the icons' scale: about a caption's height */
+                float ty = y + lh * 0.95f;                  /* the pictures' top, the place above */
+                float ik = floorf(tw / 80.0f);              /* the icons' scale: two counters fit a slot */
                 if (ik < 1) ik = 1;
+                s->font_count = hud_font_get(r, s->font_count, (int)(16 * ik / 0.72f));   /* digits as tall */
                 for (int k = 1; k <= SAVE_SLOTS; k++, x += tw + sgap) {
                     bool cur = k == s->save_slot;
-                    SETC(cur && sel ? 255 : 200, cur && sel ? 230 : 205, cur && sel ? 90 : 220, 255);
-                    fit_text(s->font_small, s->slot_name[k], tw, text, sizeof text);
-                    text_mid(r, s->font_small, x + tw / 2, y, text);
+                    /* above: the zone (its name without "Zone" and the act) at the left, the
+                     * act's number at the right; white, yellow while selected */
+                    char zone[64], act[8] = "";
+                    snprintf(zone, sizeof zone, "%s", s->slot_name[k]);
+                    char *a = strstr(zone, ", act ");
+                    if (a) { snprintf(act, sizeof act, "%s", a + 6); *a = 0; }
+                    size_t zl = strlen(zone);
+                    if (zl > 5 && !strcmp(zone + zl - 5, " Zone")) zone[zl - 5] = 0;
+                    if (cur && sel) SETC(255, 230, 90, 255);
+                    else SETC(245, 245, 250, 255);
+                    float aw = act[0] ? hud_text_width(s->font, act) + pad * 0.5f : 0;
+                    fit_text(s->font, zone, tw - aw, text, sizeof text);
+                    hud_text_draw(r, s->font, x, y, text);
+                    if (act[0]) hud_text_draw(r, s->font, x + tw - hud_text_width(s->font, act), y, act);
                     SDL_FRect b = { x, ty, tw, th };
                     if (s->slot_tex[k]) {
                         SDL_SetTextureAlphaMod(s->slot_tex[k], (Uint8)(255 * an));
@@ -1043,7 +1090,8 @@ static void draw_menu(nmd_sdl *s)
                         float iw = (float)s->slot_icon_w[k][c] * ik, ih = (float)s->slot_icon_h[k][c] * ik;
                         char v[16];
                         snprintf(v, sizeof v, "%d", s->slot_value[k][c]);
-                        float nw = hud_text_width(s->font_small, v), gw = sl * 0.3f;
+                        hud_font *cf = s->font_count ? s->font_count : s->font_small;
+                        float nw = hud_text_width(cf, v), gw = pad * 0.4f;
                         float ix = c == 0 ? x : x + tw - iw - gw - nw;
                         SDL_FRect ib = { ix, cy, iw, ih };
                         if (s->slot_icon[k][c]) {
@@ -1051,7 +1099,7 @@ static void draw_menu(nmd_sdl *s)
                             SDL_RenderCopyF(r, s->slot_icon[k][c], NULL, &ib);
                         }
                         SETC(245, 245, 250, 255);
-                        hud_text_draw(r, s->font_small, ix + iw + gw, cy + (ih - sl) / 2, v);
+                        hud_text_draw(r, cf, ix + iw + gw, cy + (ih - hud_line_height(cf)) / 2, v);
                     }
                 }
                 y += slots_h + lh * 0.6f - dy;
