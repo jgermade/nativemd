@@ -42,7 +42,8 @@
  * (or Enter) half a second opens it (a shorter press reaches the game as Start when it is
  * let go), or, with Graphic options' "Menu button" set to "START", a press of Start opens it
  * (the main page then has "Press START in the game"); Esc and a controller's Back open it
- * at once. The game holds while it is open,
+ * at once. Not while the game says no (nmd_game.menu_allowed: Sonic 1's SEGA logo, title
+ * screen and demos): Start is then the game's. The game holds while it is open,
  * the picture dimmed behind it. The main page: Continue; the savestate slots, five boxes in
  * a row (Left / Right choose one, each showing when it was saved or "empty"; A loads it and
  * returns to the game, B saves to it; nmd_savestate_*, when the player gave where:
@@ -158,6 +159,7 @@ struct nmd_sdl {
     hud_font           *font_count;          /* the slots' counters: digits as tall as the icons */
     hud_font           *font_live;           /* the game's lives at the top right (no status image) */
     bool              (*status_image)(uint32_t *argb, int max_w, int max_h, int *w, int *h);
+    bool              (*menu_allowed)(void);   /* the game lets the menu open now (NULL: always) */
     SDL_Texture        *status_tex;          /* the game's status as it draws it, read when the menu opens */
     int                 status_w, status_h;
     SDL_Texture        *live_icon;
@@ -722,6 +724,8 @@ static int menu_next(const menu_item *it, int n, int i, int step)
     do i += step; while (i >= 0 && i < n && it[i].kind == M_HEADER);
     return i >= 0 && i < n ? i : -1;
 }
+
+static bool menu_allowed(const nmd_sdl *s) { return !s->menu_allowed || s->menu_allowed(); }
 
 static void menu_close(nmd_sdl *s) { s->menu_open = false; nmd_set_overlay_hidden(false); }
 
@@ -1289,7 +1293,7 @@ static void handle_events(nmd_sdl *s)
                 break;
             }
             if (e.key.repeat) break;
-            if (e.key.keysym.sym == SDLK_ESCAPE) menu_open(s);
+            if (e.key.keysym.sym == SDLK_ESCAPE) { if (menu_allowed(s)) menu_open(s); }
             else if ((e.key.keysym.sym == SDLK_RETURN || e.key.keysym.sym == SDLK_KP_ENTER) &&
                      (e.key.keysym.mod & (KMOD_ALT | KMOD_GUI)))
                 toggle_fullscreen(s);                   /* Alt+Enter (Cmd+Enter on macOS) */
@@ -1305,7 +1309,8 @@ static void handle_events(nmd_sdl *s)
             break;
         case SDL_CONTROLLERBUTTONDOWN:
             if (!s->menu_open) {
-                if (e.cbutton.button == SDL_CONTROLLER_BUTTON_BACK || e.cbutton.button == SDL_CONTROLLER_BUTTON_GUIDE)
+                if ((e.cbutton.button == SDL_CONTROLLER_BUTTON_BACK || e.cbutton.button == SDL_CONTROLLER_BUTTON_GUIDE) &&
+                    menu_allowed(s))
                     menu_open(s);
                 break;
             }
@@ -1756,7 +1761,11 @@ static uint16_t poll_pad(void *user, int port, uint64_t frame)
      * game never sees it); let go sooner, the game gets Start for 4 frames from then.
      * "START": a press opens the menu (its "Press START in the game" gives the game one). */
     uint64_t now = SDL_GetPerformanceCounter(), half = SDL_GetPerformanceFrequency() / 2;
-    if (s->menu_start_tap) {
+    if (!menu_allowed(s)) {                             /* no menu now (the game's logo, title): */
+        if (start) b |= NMD_PAD_START;                  /* Start is the game's, as it is held */
+        s->start_was_down = start;                      /* held on into a screen with the menu: */
+        s->start_t0 = start ? ~0ull : 0;                /* neither opens it nor taps */
+    } else if (s->menu_start_tap) {
         if (start && !s->start_was_down && !s->suppress_pad) { menu_open(s); s->start_was_down = true; return 0; }
         s->start_was_down = start;
     } else if (start) {
@@ -1902,6 +1911,7 @@ void nmd_sdl_set_options(nmd_sdl *s, const nmd_option *options, size_t count)
 
 void nmd_sdl_set_place(nmd_sdl *s, void (*place)(char *out, size_t size)) { s->place = place; }
 void nmd_sdl_set_counters(nmd_sdl *s, int (*counters)(nmd_counter *out, int max)) { s->counters = counters; }
+void nmd_sdl_set_menu_allowed(nmd_sdl *s, bool (*allowed)(void)) { s->menu_allowed = allowed; }
 void nmd_sdl_set_status_image(nmd_sdl *s, bool (*status_image)(uint32_t *argb, int max_w, int max_h, int *w, int *h))
 {
     s->status_image = status_image;

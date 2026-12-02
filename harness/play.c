@@ -205,6 +205,7 @@ int nmd_play_main(int argc, char **argv, const nmd_game *game, const char *defau
     nmd_sdl_set_place_image(sdl, game->place_image);
     nmd_sdl_set_counters(sdl, game->counters);
     nmd_sdl_set_status_image(sdl, game->status_image);
+    nmd_sdl_set_menu_allowed(sdl, game->menu_allowed);
     for (int i = 0; nmd_sdl_setting_key(i); i++) {      /* the rest of the window's settings */
         const char *k = nmd_sdl_setting_key(i);
         char key[64];

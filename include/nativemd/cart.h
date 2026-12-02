@@ -152,6 +152,9 @@ typedef struct nmd_game {
     /* The game's status as it draws it (Sonic 1: its lives counter), for the top right of
      * the host's menu; as place_image. */
     bool             (*status_image)(uint32_t *argb, int max_w, int max_h, int *w, int *h);
+    /* Whether the host's menu may open now (Sonic 1: not on the SEGA logo, the title screen
+     * nor a demo); while it may not, Start goes to the game. Reads only; NULL: always. */
+    bool             (*menu_allowed)(void);
 } nmd_game;
 
 /* Parse the header of a ROM image. Returns false if the image is too small. */
