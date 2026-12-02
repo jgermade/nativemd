@@ -473,10 +473,11 @@ static int menu_text(const nmd_sdl *s, menu_item m, const char **label, char *va
         return 3;
     }
     case M_SMOOTH: {
-        static const char *const names[] = { "off", "soft edges", "smooth 2x", "smooth 3x", "smooth 4x" };
+        static const char *const names[] = { "off", "soft edges", "smooth 2x", "smooth 3x", "smooth 4x",
+                                             "xBR 2x", "xBR 3x", "xBR 4x" };
         *label = "Smoothing";
         snprintf(value, vsize, "%s", names[nmd_get_smoothing()]);
-        return 5;
+        return 8;
     }
     default: {
         const nmd_option *o = &s->options[m.option];
@@ -506,7 +507,7 @@ static void menu_change(nmd_sdl *s, menu_item m, int dir)
     case M_DELAY:      s->fd_on = !s->fd_on; break;
     case M_EARLY:      nmd_set_early_display(!nmd_get_early_display()); break;
     case M_STATS:      s->hud_mode = ((s->hud_mode + dir) % 3 + 3) % 3; break;
-    case M_SMOOTH:     nmd_set_smoothing(((nmd_get_smoothing() + dir) % 5 + 5) % 5); break;
+    case M_SMOOTH:     nmd_set_smoothing(((nmd_get_smoothing() + dir) % 8 + 8) % 8); break;
     case M_SAVE: case M_LOAD:
         s->save_slot = (s->save_slot - 1 + dir + SAVE_SLOTS) % SAVE_SLOTS + 1;
         s->save_msg[0] = 0;
@@ -1165,7 +1166,7 @@ bool nmd_sdl_apply_setting(nmd_sdl *s, const char *key, const char *value)
     else if (!strcmp(key, "frame-delay")) s->fd_on = v != 0;
     else if (!strcmp(key, "statistics"))  s->hud_mode = v == 1 ? 2 : v == 2 ? 1 : 0;
     else if (!strcmp(key, "slot"))        { if (v < 1 || v > SAVE_SLOTS) return false; s->save_slot = (int)v; }
-    else if (!strcmp(key, "smoothing"))   { if (v < 0 || v > 4) return false; nmd_set_smoothing((int)v); }
+    else if (!strcmp(key, "smoothing"))   { if (v < 0 || v > 7) return false; nmd_set_smoothing((int)v); }
     else return false;
     return true;
 }

@@ -12,6 +12,7 @@
  * the layers below; with no pack the composition is the VDP's.
  * Pixels are 0xFFRRGGBB; colours are CRAM's 3 bits per channel scaled to 8 bits.
  */
+#include <stdlib.h>
 #include <string.h>
 
 #include "internal.h"
@@ -42,7 +43,7 @@ static unsigned wide_off(unsigned width) { return width > 320 ? (width - 320) / 
  * art pack also its transparency (255 - alpha; 0 = opaque) and a replacement colour
  * (0xFFRRGGBB; 0 = CRAM's colour of col). */
 typedef struct { uint8_t col, pri, tr, fx; uint32_t argb; uint8_t id; } px;   /* fx: an hblend tile */
-static int smoothing;                                   /* nmd_set_smoothing: 0 off, 1 soft edges, 2-4 scale */
+static int smoothing;                                   /* nmd_set_smoothing: 0 off, 1 soft edges, 2-4 EPX, 5-7 xBR */
 /* id: the element the pixel is from (smoothing, below): 1 plane B, 2 plane A, 3 the window,
  * 4 + n the sprite table's entry n. */
 
@@ -328,7 +329,9 @@ static uint32_t blend(uint32_t over, uint32_t under, unsigned alpha)
     }
     return r;
 }
-static void compose_blended(uint32_t *row, unsigned width, const px *a, const px *b, const px *s,
+/* Returns whether a pixel was blended across columns (hblend): the line then differs from
+ * its layers composed pixel by pixel. */
+static bool compose_blended(uint32_t *row, unsigned width, const px *a, const px *b, const px *s,
                             const px *s2, uint32_t backdrop)
 {
     static bool soft[NMD_FB_WIDTH];
@@ -353,7 +356,7 @@ static void compose_blended(uint32_t *row, unsigned width, const px *a, const px
         }
         row[x] = c;
     }
-    if (!any_soft) return;
+    if (!any_soft) return false;
     static uint32_t sharp[NMD_FB_WIDTH];
     memcpy(sharp, row, width * sizeof *row);
     for (unsigned x = 0; x < width; x++) {
@@ -363,6 +366,7 @@ static void compose_blended(uint32_t *row, unsigned width, const px *a, const px
             c |= (((l >> sh) & 0xFF) + 2 * ((m >> sh) & 0xFF) + ((r >> sh) & 0xFF) + 2) / 4 << sh;
         row[x] = c;
     }
+    return true;
 }
 
 void nmd_set_width(unsigned width) { NMD.cfg.width = width > 320 && width <= NMD_WIDTH_MAX ? width & ~15u : 0; }
@@ -394,6 +398,7 @@ void nmd_wide_blank(unsigned left, unsigned right)
  * kept), priority, transparency and element; at the frame's end (nmd_render_finish):
  * - soft edges (1): the 3x picture below averaged back to the console's resolution
  *   (antialiasing by coverage of the shapes each element's upscaling rebuilds);
+ * - xBR 2x / 3x / 4x (5-7): as below with xBR instead of EPX (xbr_at, further down);
  * - 2x / 3x / 4x: each layer scaled with EPX (Scale2x / Scale3x; 4x = 2x twice), a pixel's
  *   neighbours "the same" only when of the same element and colour (empty = empty): corners
  *   and diagonals of each element rounded inside its own outline, then composed pixel by
@@ -409,6 +414,8 @@ static uint32_t nmd_fb_hi[NMD_FB_WIDTH * 4 * NMD_FB_HEIGHT * 4];
 static unsigned hi_scale = 1, hi_width, hi_height;      /* the last finished picture */
 
 static bool lay_used[4];                                /* a layer had a pixel this frame */
+static bool lay_hblend[NMD_FB_HEIGHT];                  /* the line had hblended pixels */
+static uint8_t lay_edge[NMD_FB_HEIGHT][NMD_FB_WIDTH];   /* find_edges: bit l, layer l has an edge */
 static void keep_layers(unsigned line, unsigned width, const px *b, const px *a, const px *s,
                         const px *s2, uint32_t backdrop)
 {
@@ -429,7 +436,7 @@ static void keep_layers(unsigned line, unsigned width, const px *b, const px *a,
     lay_kind[line] = 0;
 }
 
-void nmd_set_smoothing(int mode) { smoothing = mode < 0 || mode > 4 ? 0 : mode; }
+void nmd_set_smoothing(int mode) { smoothing = mode < 0 || mode > 7 ? 0 : mode; }
 int  nmd_get_smoothing(void) { return smoothing; }
 
 /* One pixel from the four layers (B, A, S, S2) and the backdrop: the VDP's priority order,
@@ -448,59 +455,59 @@ static uint32_t compose_lp(const lp *b, const lp *a, const lp *sp, const lp *s2,
 }
 
 static bool same(const lp *p, const lp *q) { return p->id == q->id && (!p->id || p->c == q->c); }
+/* Every field equal: composed the same (a smoothed pixel that is its source pixel). */
+static bool equal(const lp *p, const lp *q) { return p->c == q->c && p->id == q->id && p->pri == q->pri && p->tr == q->tr; }
 
-/* EPX on one layer, w x h of src (row stride sw) to dst (stride dw), factor 2 or 3. */
-static void epx(const lp *src, unsigned sw, unsigned w, unsigned h, lp *dst, unsigned dw, unsigned f)
+/* lay_edge[y][x] bit l: layer l's pixel differs (same()) from one of its 4 neighbours (an
+ * edge: EPX may change it); found in one pass over the used layers, each pixel's colour and
+ * element as one key. */
+static inline uint32_t lp_key(const lp *p) { return p->id ? (p->c & 0xFFFFFFu) | (uint32_t)p->id << 24 : 0; }
+static void find_edges(unsigned w, unsigned h)
 {
-    for (unsigned y = 0; y < h; y++)
-        for (unsigned x = 0; x < w; x++) {
-            const lp *E = &src[y * sw + x];
-            const lp *B = y ? E - sw : E, *H = y + 1 < h ? E + sw : E;
-            const lp *D = x ? E - 1 : E, *F = x + 1 < w ? E + 1 : E;
-            lp *o = &dst[(y * f) * dw + x * f];
-            if (same(B, E) && same(H, E) && same(D, E) && same(F, E)) {   /* flat: the block is E */
-                for (unsigned j = 0; j < f; j++)
-                    for (unsigned i = 0; i < f; i++) o[j * dw + i] = *E;
-                continue;
-            }
-            const lp *A = y && x ? E - sw - 1 : E, *C = y && x + 1 < w ? E - sw + 1 : E;
-            const lp *G = y + 1 < h && x ? E + sw - 1 : E, *I = y + 1 < h && x + 1 < w ? E + sw + 1 : E;
-            bool c = !same(B, H) && !same(D, F);
-            /* A corner rounded only where it is one: the two sides alike and the diagonal
-             * pixel not E's (a crossing of regions, as a checkerboard's corners, stays square;
-             * so does a thin diagonal connection). */
-            bool dB = same(D, B) && !same(E, A), bF = same(B, F) && !same(E, C);
-            bool dH = same(D, H) && !same(E, G), hF = same(H, F) && !same(E, I);
-            if (f == 2) {
-                o[0]      = c && dB ? *D : *E;
-                o[1]      = c && bF ? *F : *E;
-                o[dw]     = c && dH ? *D : *E;
-                o[dw + 1] = c && hF ? *F : *E;
-            } else {                                    /* Scale3x (AdvMAME3x) */
-                o[0]          = c && dB ? *D : *E;
-                o[1]          = c && ((dB && !same(E, C)) || (bF && !same(E, A))) ? *B : *E;
-                o[2]          = c && bF ? *F : *E;
-                o[dw]         = c && ((dB && !same(E, G)) || (dH && !same(E, A))) ? *D : *E;
-                o[dw + 1]     = *E;
-                o[dw + 2]     = c && ((bF && !same(E, I)) || (hF && !same(E, C))) ? *F : *E;
-                o[2 * dw]     = c && dH ? *D : *E;
-                o[2 * dw + 1] = c && ((dH && !same(E, I)) || (hF && !same(E, G))) ? *H : *E;
-                o[2 * dw + 2] = c && hF ? *F : *E;
+    for (unsigned y = 0; y < h; y++) memset(lay_edge[y], 0, w);
+    static uint32_t key[2][NMD_FB_WIDTH];
+    for (int l = 0; l < 4; l++) {
+        if (!lay_used[l]) continue;
+        uint8_t bit = (uint8_t)(1u << l);
+        for (unsigned x = 0; x < w; x++) key[0][x] = lp_key(&lay[l][0][x]);
+        for (unsigned y = 0; y < h; y++) {
+            uint32_t *k0 = key[y & 1], *k1 = key[(y + 1) & 1];
+            uint8_t *e = lay_edge[y];
+            for (unsigned x = 0; x + 1 < w; x++)
+                if (k0[x] != k0[x + 1]) { e[x] |= bit; e[x + 1] |= bit; }
+            if (y + 1 < h) {
+                for (unsigned x = 0; x < w; x++) k1[x] = lp_key(&lay[l][y + 1][x]);
+                uint8_t *e1 = lay_edge[y + 1];
+                for (unsigned x = 0; x < w; x++)
+                    if (k0[x] != k1[x]) { e[x] |= bit; e1[x] |= bit; }
             }
         }
+    }
 }
 
-/* Scale3x's 9 pixels for the source pixel (x, y) of one layer (as epx, factor 3). */
-static void epx3_at(const lp *src, unsigned sw, unsigned w, unsigned h, unsigned x, unsigned y, lp o[9])
+/* EPX's block for one pixel from its 3 x 3 neighbourhood (A B C / D E F / G H I; a neighbour
+ * past the picture's edge is E itself), factor 2 (Scale2x: o[4]) or 3 (Scale3x / AdvMAME3x:
+ * o[9]), row-major. A pixel's neighbours are "the same" only when of the same element and
+ * colour (same()). A corner is rounded only where it is one: the two sides alike and the
+ * diagonal pixel not E's (a crossing of regions, as a checkerboard's corners, stays square;
+ * so does a thin diagonal connection). */
+static void epx_core(const lp *A, const lp *B, const lp *C, const lp *D, const lp *E, const lp *F,
+                     const lp *G, const lp *H, const lp *I, unsigned f, lp *o)
 {
-    const lp *E = &src[y * sw + x];
-    const lp *B = y ? E - sw : E, *H = y + 1 < h ? E + sw : E;
-    const lp *D = x ? E - 1 : E, *F = x + 1 < w ? E + 1 : E;
-    const lp *A = y && x ? E - sw - 1 : E, *C = y && x + 1 < w ? E - sw + 1 : E;
-    const lp *G = y + 1 < h && x ? E + sw - 1 : E, *I = y + 1 < h && x + 1 < w ? E + sw + 1 : E;
+    if (same(B, E) && same(H, E) && same(D, E) && same(F, E)) {   /* flat: the block is E */
+        for (unsigned i = 0; i < f * f; i++) o[i] = *E;
+        return;
+    }
     bool c = !same(B, H) && !same(D, F);
-    bool dB = same(D, B) && !same(E, A), bF = same(B, F) && !same(E, C);   /* as epx: crossings */
-    bool dH = same(D, H) && !same(E, G), hF = same(H, F) && !same(E, I);   /* stay square */
+    bool dB = same(D, B) && !same(E, A), bF = same(B, F) && !same(E, C);
+    bool dH = same(D, H) && !same(E, G), hF = same(H, F) && !same(E, I);
+    if (f == 2) {
+        o[0] = c && dB ? *D : *E;
+        o[1] = c && bF ? *F : *E;
+        o[2] = c && dH ? *D : *E;
+        o[3] = c && hF ? *F : *E;
+        return;
+    }
     o[0] = c && dB ? *D : *E;
     o[1] = c && ((dB && !same(E, C)) || (bF && !same(E, A))) ? *B : *E;
     o[2] = c && bF ? *F : *E;
@@ -512,6 +519,207 @@ static void epx3_at(const lp *src, unsigned sw, unsigned w, unsigned h, unsigned
     o[8] = c && hF ? *F : *E;
 }
 
+/* Layer l's block (factor 2 or 3) for its pixel (x, y) of a w x h picture. */
+static void epx_at(int l, unsigned w, unsigned h, unsigned x, unsigned y, unsigned f, lp *o)
+{
+    const lp *E = &lay[l][y][x];
+    const unsigned sw = NMD_FB_WIDTH;
+    const lp *B = y ? E - sw : E, *H = y + 1 < h ? E + sw : E;
+    const lp *D = x ? E - 1 : E, *F = x + 1 < w ? E + 1 : E;
+    const lp *A = y && x ? E - sw - 1 : E, *C = y && x + 1 < w ? E - sw + 1 : E;
+    const lp *G = y + 1 < h && x ? E + sw - 1 : E, *I = y + 1 < h && x + 1 < w ? E + sw + 1 : E;
+    epx_core(A, B, C, D, E, F, G, H, I, f, o);
+}
+
+/* 4x: each used layer's Scale2x picture (lay2x), then a pixel's 4 x 4 block is Scale2x of
+ * its own 2 x 2 there (past the 2x picture's edges, as for a whole picture, a neighbour is
+ * the pixel itself). */
+static lp lay2x[4][NMD_FB_HEIGHT * 2][NMD_FB_WIDTH * 2];
+static void make_2x(int l, unsigned w, unsigned h)
+{
+    for (unsigned y = 0; y < h; y++)
+        for (unsigned x = 0; x < w; x++) {
+            lp *d0 = &lay2x[l][y * 2][x * 2], *d1 = &lay2x[l][y * 2 + 1][x * 2];
+            if (!(lay_edge[y][x] >> l & 1)) {           /* flat: the pixel */
+                d0[0] = d0[1] = d1[0] = d1[1] = lay[l][y][x];
+                continue;
+            }
+            lp q[4];
+            epx_at(l, w, h, x, y, 2, q);
+            d0[0] = q[0]; d0[1] = q[1]; d1[0] = q[2]; d1[1] = q[3];
+        }
+}
+static void epx4_at(int l, unsigned w, unsigned h, unsigned x, unsigned y, lp o[16])
+{
+    int w2 = (int)w * 2, h2 = (int)h * 2;
+    for (int j = 0; j < 2; j++)
+        for (int i = 0; i < 2; i++) {
+            int gx = (int)x * 2 + i, gy = (int)y * 2 + j;
+            const lp *E = &lay2x[l][gy][gx];
+#define NB(ddx, ddy) (gx + (ddx) < 0 || gy + (ddy) < 0 || gx + (ddx) >= w2 || gy + (ddy) >= h2 ? E : &lay2x[l][gy + (ddy)][gx + (ddx)])
+            lp t[4];
+            epx_core(NB(-1, -1), NB(0, -1), NB(1, -1), NB(-1, 0), E, NB(1, 0), NB(-1, 1), NB(0, 1), NB(1, 1), 2, t);
+#undef NB
+            lp *q = &o[(j * 2) * 4 + i * 2];
+            q[0] = t[0]; q[1] = t[1]; q[4] = t[2]; q[5] = t[3];
+        }
+}
+
+
+/*
+ * xBR (Hyllian's xBR-lv2, 2x / 3x / 4x: smoothing 5-7), on each layer apart like EPX. For
+ * each of a pixel's 4 corners (the 5 x 5 neighbourhood turned so that the corner is the
+ * bottom right one) the weighted colour distances across the two diagonals tell whether an
+ * edge runs there and how steep it is (45 degrees, shallow, steep); the block's pixels on its
+ * side are blended toward the neighbour across it (1/8 to all of it, by the edge's slope).
+ * Distances: colours in YUV (48 Y, 7 U, 6 V, as xBR), another element (or empty against a
+ * pixel) the largest. Blending in a layer: two pixels of one element mix their colours; a
+ * pixel and an empty one give the pixel with that much coverage (its transparency: drawn
+ * over what is behind, antialiased); two elements do not mix (the larger share wins), so each
+ * element's outline stays its own.
+ */
+static int lp_yuv_dist(const lp *a, const lp *b)
+{
+    if (a->id != b->id || !a->id) return a->id == b->id ? 0 : 100000;   /* another element */
+    if (a->c == b->c) return 0;
+    int dr = (int)(a->c >> 16 & 0xFF) - (int)(b->c >> 16 & 0xFF);
+    int dg = (int)(a->c >> 8 & 0xFF) - (int)(b->c >> 8 & 0xFF);
+    int db = (int)(a->c & 0xFF) - (int)(b->c & 0xFF);
+    int dy = 77 * dr + 150 * dg + 29 * db, du = -43 * dr - 85 * dg + 128 * db, dv = 128 * dr - 107 * dg - 21 * db;
+    return (48 * (dy < 0 ? -dy : dy) + 7 * (du < 0 ? -du : du) + 6 * (dv < 0 ? -dv : dv)) >> 8;   /* YUV x 256 */
+}
+static bool lp_eq(const lp *a, const lp *b) { return same(a, b); }
+
+/* dst blended toward src by w / 256. */
+static void lp_blend(lp *dst, const lp *src, unsigned w)
+{
+    if (w >= 256) { *dst = *src; return; }
+    if (!w || equal(dst, src)) return;
+    if (dst->id && dst->id == src->id) {                /* one element: the colours mixed */
+        uint32_t c = 0xFF000000u;
+        for (int sh = 0; sh < 24; sh += 8) {
+            unsigned a = dst->c >> sh & 0xFF, b = src->c >> sh & 0xFF;
+            c |= (uint32_t)((a * (256 - w) + b * w + 128) >> 8) << sh;
+        }
+        dst->c = c;
+        dst->tr = (uint8_t)((dst->tr * (256 - w) + src->tr * w + 128) >> 8);
+        return;
+    }
+    if (dst->id && !src->id) {                          /* toward nothing: less coverage */
+        unsigned a = (255u - dst->tr) * (256 - w) >> 8;
+        dst->tr = (uint8_t)(255u - a);
+        return;
+    }
+    if (!dst->id && src->id) {                          /* from nothing: some coverage */
+        unsigned a = (255u - src->tr) * w >> 8;
+        *dst = *src;
+        dst->tr = (uint8_t)(255u - a);
+        return;
+    }
+    if (w >= 128) *dst = *src;                          /* two elements: the larger share */
+}
+
+/* One corner (the bottom right of the block, the neighbourhood turned so) of xBR-lv2.
+ * nf: the 5 x 5 neighbourhood (row-major), read turned through tn; o: the block (f x f,
+ * turned alike: o(r, c) through the index table at). */
+#define XN(r, c) nf[tn[((r) + 2) * 5 + (c) + 2]]
+static void xbr_corner(const lp *const nf[25], const uint8_t *tn, unsigned f, lp *o, const uint8_t *at)
+{
+    const lp *PE = XN(0, 0), *PI = XN(1, 1), *PH = XN(1, 0), *PF = XN(0, 1), *PG = XN(1, -1);
+    const lp *PC = XN(-1, 1), *PD = XN(0, -1), *PB = XN(-1, 0);
+    const lp *H5 = XN(2, 0), *I5 = XN(2, 1), *F4 = XN(0, 2), *I4 = XN(1, 2);
+    if (lp_eq(PE, PH) || lp_eq(PE, PF)) return;
+    int e = lp_yuv_dist(PE, PC) + lp_yuv_dist(PE, PG) + lp_yuv_dist(PI, H5) + lp_yuv_dist(PI, F4) + 4 * lp_yuv_dist(PH, PF);
+    int i = lp_yuv_dist(PH, PD) + lp_yuv_dist(PH, I5) + lp_yuv_dist(PF, I4) + lp_yuv_dist(PF, PB) + 4 * lp_yuv_dist(PE, PI);
+    const lp *pn = lp_yuv_dist(PE, PF) <= lp_yuv_dist(PE, PH) ? PF : PH;   /* the neighbour across */
+#define O(r, c) (&o[at[(r) * f + (c)]])
+    if (e < i && ((!lp_eq(PF, PB) && !lp_eq(PH, PD)) || (lp_eq(PE, PI) && !lp_eq(PF, I4) && !lp_eq(PH, I5)) ||
+                  lp_eq(PE, PG) || lp_eq(PE, PC))) {
+        int ke = lp_yuv_dist(PF, PG), ki = lp_yuv_dist(PH, PC);
+        bool ex2 = !lp_eq(PE, PC) && !lp_eq(PB, PC), ex3 = !lp_eq(PE, PG) && !lp_eq(PD, PG);
+        bool shallow = 2 * ke <= ki && ex3, steep = ke >= 2 * ki && ex2;
+        unsigned L = f - 1;                             /* the last row / column */
+        if (f == 2) {
+            if (shallow && steep) { lp_blend(O(1, 1), pn, 224); lp_blend(O(1, 0), pn, 64); *O(0, 1) = *O(1, 0); }
+            else if (shallow) { lp_blend(O(1, 1), pn, 192); lp_blend(O(1, 0), pn, 64); }
+            else if (steep) { lp_blend(O(1, 1), pn, 192); lp_blend(O(0, 1), pn, 64); }
+            else lp_blend(O(1, 1), pn, 128);
+        } else if (f == 3) {
+            if (shallow && steep) {
+                lp_blend(O(2, 1), pn, 192); lp_blend(O(2, 0), pn, 64);
+                *O(1, 2) = *O(2, 1); *O(0, 2) = *O(2, 0); *O(2, 2) = *pn;
+            } else if (shallow) {
+                lp_blend(O(2, 1), pn, 192); lp_blend(O(1, 2), pn, 64); lp_blend(O(2, 0), pn, 64); *O(2, 2) = *pn;
+            } else if (steep) {
+                lp_blend(O(1, 2), pn, 192); lp_blend(O(2, 1), pn, 64); lp_blend(O(0, 2), pn, 64); *O(2, 2) = *pn;
+            } else {
+                lp_blend(O(2, 2), pn, 224); lp_blend(O(1, 2), pn, 32); lp_blend(O(2, 1), pn, 32);
+            }
+        } else {
+            if (shallow && steep) {
+                lp_blend(O(L, 1), pn, 192); lp_blend(O(L, 0), pn, 64);
+                *O(L, L) = *pn; *O(L, 2) = *pn; *O(2, L) = *pn;
+                *O(2, 2) = *O(L, 0); *O(0, L) = *O(L, 0); *O(1, L) = *O(L, 1);
+            } else if (shallow) {
+                lp_blend(O(2, L), pn, 192); lp_blend(O(L, 1), pn, 192);
+                lp_blend(O(2, 2), pn, 64); lp_blend(O(L, 0), pn, 64);
+                *O(L, 2) = *pn; *O(L, L) = *pn;
+            } else if (steep) {
+                lp_blend(O(L, 2), pn, 192); lp_blend(O(1, L), pn, 192);
+                lp_blend(O(2, 2), pn, 64); lp_blend(O(0, L), pn, 64);
+                *O(2, L) = *pn; *O(L, L) = *pn;
+            } else {
+                lp_blend(O(2, L), pn, 128); lp_blend(O(L, 2), pn, 128); *O(L, L) = *pn;
+            }
+        }
+    } else if (e <= i) lp_blend(O(f - 1, f - 1), pn, 128);
+#undef O
+}
+#undef XN
+
+/* Layer l's xBR block (f x f, row-major) for its pixel (x, y) of a w x h picture (past the
+ * picture's edges a neighbour is the nearest pixel inside). */
+static uint8_t xbr_n_at[4][25];                         /* turned neighbourhood -> original */
+static uint8_t xbr_o_at[4][5][16];                      /* turned block -> original (by f) */
+static void xbr_tables(void)
+{
+    static bool done;
+    if (done) return;
+    done = true;
+    for (int t = 0; t < 4; t++) {
+        for (int r = 0; r < 5; r++)
+            for (int c = 0; c < 5; c++) {
+                int rr = r, cc = c;
+                for (int k = 0; k < t; k++) { int tmp = rr; rr = 4 - cc; cc = tmp; }
+                xbr_n_at[t][r * 5 + c] = (uint8_t)(rr * 5 + cc);
+            }
+        for (unsigned f = 2; f <= 4; f++)
+            for (unsigned r = 0; r < f; r++)
+                for (unsigned c = 0; c < f; c++) {
+                    unsigned rr = r, cc = c;
+                    for (int k = 0; k < t; k++) { unsigned tmp = rr; rr = f - 1 - cc; cc = tmp; }
+                    xbr_o_at[t][f][r * f + c] = (uint8_t)(rr * f + cc);
+                }
+    }
+}
+static void xbr_at(int l, unsigned w, unsigned h, unsigned x, unsigned y, unsigned f, lp *o)
+{
+    const lp *nf[25];
+    for (int r = -2; r <= 2; r++) {
+        int Y = (int)y + r;
+        Y = Y < 0 ? 0 : Y >= (int)h ? (int)h - 1 : Y;
+        for (int c = -2; c <= 2; c++) {
+            int X = (int)x + c;
+            X = X < 0 ? 0 : X >= (int)w ? (int)w - 1 : X;
+            nf[(r + 2) * 5 + c + 2] = &lay[l][Y][X];
+        }
+    }
+    for (unsigned i = 0; i < f * f; i++) o[i] = lay[l][y][x];
+    /* The 4 corners: the neighbourhood and the block turned by 0, 90, 180, 270 degrees
+     * (clockwise), so that each corner is processed as the bottom right one. */
+    for (int t = 0; t < 4; t++) xbr_corner(nf, xbr_n_at[t], f, o, xbr_o_at[t][f]);
+}
+
 /* The finished picture with smoothing: soft edges at 1x, or the scaled picture. */
 static void finish(void)
 {
@@ -519,6 +727,7 @@ static void finish(void)
     if (!smoothing || NMD.cfg.no_render) return;
     unsigned width = vdp_width(), lines = vdp_active_lines();
     if (lines > NMD_FB_HEIGHT) lines = NMD_FB_HEIGHT;
+    find_edges(width, lines);
     /* soft edges: the 3x picture averaged back to 1x, 3 x 3 pixels each (antialiasing by
      * coverage of the shapes each element's own upscaling rebuilds: outlines and inner
      * contours rounded, not blurred; elements apart). Computed only where a layer has an
@@ -527,23 +736,29 @@ static void finish(void)
         for (unsigned y = 0; y < lines; y++) {
             if (lay_kind[y]) continue;
             for (unsigned x = lay_blank[y][0]; x < width - lay_blank[y][1]; x++) {
-                bool flat = true;
-                for (int l = 0; l < 4 && flat; l++) {
-                    if (!lay_used[l]) continue;
-                    const lp *E = &lay[l][y][x];
-                    if ((y && !same(E - NMD_FB_WIDTH, E)) || (y + 1 < lines && !same(E + NMD_FB_WIDTH, E)) ||
-                        (x && !same(E - 1, E)) || (x + 1 < width && !same(E + 1, E))) flat = false;
-                }
-                if (flat) continue;                     /* the 1x pixel as drawn */
+                unsigned edge = lay_edge[y][x];         /* the layers with an edge here */
+                if (!edge) continue;                    /* the 1x pixel as drawn */
                 static const lp none;
+                const lp *E[4];
+                for (int l = 0; l < 4; l++) E[l] = lay_used[l] ? &lay[l][y][x] : &none;
+                /* A layer without an edge gives its pixel to all 9 (EPX keeps a flat pixel);
+                 * a sub-pixel equal to the source pixel in every layer is the source's
+                 * colour, composed once. */
                 lp sub[4][9];
                 for (int l = 0; l < 4; l++)
-                    if (lay_used[l]) epx3_at(&lay[l][0][0], NMD_FB_WIDTH, width, lines, x, y, sub[l]);
+                    if (edge >> l & 1) epx_at(l, width, lines, x, y, 3, sub[l]);
+                /* the source's colour: the line as drawn (its layers composed alike) */
+                uint32_t ce = lay_hblend[y] ? compose_lp(E[0], E[1], E[2], E[3], lay_backdrop[y])
+                                            : nmd_fb[y * NMD_FB_WIDTH + x];
                 unsigned sum[3] = { 0, 0, 0 };
                 for (int i = 0; i < 9; i++) {
-                    uint32_t c = compose_lp(lay_used[0] ? &sub[0][i] : &none, lay_used[1] ? &sub[1][i] : &none,
-                                            lay_used[2] ? &sub[2][i] : &none, lay_used[3] ? &sub[3][i] : &none,
-                                            lay_backdrop[y]);
+                    const lp *q[4];
+                    bool as_e = true;
+                    for (int l = 0; l < 4; l++) {
+                        q[l] = edge >> l & 1 ? &sub[l][i] : E[l];
+                        if (q[l] != E[l] && !equal(q[l], E[l])) as_e = false;
+                    }
+                    uint32_t c = as_e ? ce : compose_lp(q[0], q[1], q[2], q[3], lay_backdrop[y]);
                     sum[0] += (c >> 16) & 0xFF; sum[1] += (c >> 8) & 0xFF; sum[2] += c & 0xFF;
                 }
                 nmd_fb[y * NMD_FB_WIDTH + x] = 0xFF000000u | (sum[0] / 9) << 16 | (sum[1] / 9) << 8 | sum[2] / 9;
@@ -551,34 +766,65 @@ static void finish(void)
         }
         return;
     }
-    unsigned k = (unsigned)smoothing, hw = width * k, hh = lines * k;
-    static lp big[NMD_FB_HEIGHT * 2 * NMD_FB_WIDTH * 2];      /* 4x: 2x, then 2x of it */
-    static lp out[4][NMD_FB_HEIGHT * 4 * NMD_FB_WIDTH * 4];
+    bool xbr = smoothing >= 5;
+    unsigned k = (unsigned)(xbr ? smoothing - 3 : smoothing), hw = width * k, hh = lines * k;
     static const lp none;
-    for (int l = 0; l < 4; l++) {
-        if (!lay_used[l]) continue;                     /* empty all frame: not scaled */
-        if (k == 4) {
-            epx(&lay[l][0][0], NMD_FB_WIDTH, width, lines, big, width * 2, 2);
-            epx(big, width * 2, width * 2, lines * 2, out[l], hw, 2);
-        } else epx(&lay[l][0][0], NMD_FB_WIDTH, width, lines, out[l], hw, k);
-    }
-    for (unsigned y = 0; y < hh; y++) {
-        unsigned sy = y / k;
-        uint32_t *row = nmd_fb_hi + y * hw;
+    if (k == 4 && !xbr)
+        for (int l = 0; l < 4; l++) if (lay_used[l]) make_2x(l, width, lines);
+    if (xbr) xbr_tables();
+    /* Block by block: a pixel where no layer has an edge is its colour k x k (EPX and xBR
+     * keep flat pixels); elsewhere each layer's block is made there (the layers with an edge;
+     * EPX 4x: also at a neighbour, whose 2x pixels may differ; the others keep the pixel) and
+     * each scaled pixel composed, the source's colour where it equals the source in every
+     * layer. The source's colour: the line as drawn (its layers composed alike), else
+     * composed. Nothing kept at the scaled size but the picture (memory, not instructions,
+     * was the cost). */
+    for (unsigned sy = 0; sy < lines; sy++) {
+        uint32_t *row0 = nmd_fb_hi + (size_t)sy * k * hw;
+        const uint32_t *src = nmd_fb + sy * NMD_FB_WIDTH;
         if (lay_kind[sy]) {
-            for (unsigned x = 0; x < hw; x++) row[x] = nmd_fb[sy * NMD_FB_WIDTH + x / k];
+            for (unsigned j = 0; j < k; j++)
+                for (unsigned x = 0; x < hw; x++) row0[j * hw + x] = src[x / k];
             continue;
         }
-        for (unsigned x = 0; x < hw; x++) {
-            unsigned sx = x / k;
-            if (sx < lay_blank[sy][0] || sx >= width - lay_blank[sy][1]) {
-                row[x] = nmd_fb[sy * NMD_FB_WIDTH + sx];
+        for (unsigned sx = 0; sx < width; sx++) {
+            uint32_t *o = row0 + sx * k;
+            const lp *E[4];
+            for (int l = 0; l < 4; l++) E[l] = lay_used[l] ? &lay[l][sy][sx] : &none;
+            bool blank = sx < lay_blank[sy][0] || sx >= width - lay_blank[sy][1];
+            unsigned edge = blank ? 0 : lay_edge[sy][sx];
+            uint32_t ce = blank || !lay_hblend[sy] ? src[sx] : compose_lp(E[0], E[1], E[2], E[3], lay_backdrop[sy]);
+            if (!edge) {
+                for (unsigned j = 0; j < k; j++)
+                    for (unsigned i = 0; i < k; i++) o[j * hw + i] = ce;
                 continue;
             }
-            size_t i = (size_t)y * hw + x;
-            row[x] = compose_lp(lay_used[0] ? &out[0][i] : &none, lay_used[1] ? &out[1][i] : &none,
-                                lay_used[2] ? &out[2][i] : &none, lay_used[3] ? &out[3][i] : &none,
-                                lay_backdrop[sy]);
+            lp blk[4][16];
+            const lp *q[4];
+            unsigned make = 0;                          /* the layers whose block is made */
+            unsigned near = edge;                       /* 4x: an edge here or around */
+            if (k == 4 && !xbr)
+                for (int dy = -1; dy <= 1; dy++)
+                    for (int dx = -1; dx <= 1; dx++) {
+                        int X = (int)sx + dx, Y = (int)sy + dy;
+                        if (X >= 0 && Y >= 0 && X < (int)width && Y < (int)lines) near |= lay_edge[Y][X];
+                    }
+            for (int l = 0; l < 4; l++) {
+                if (!lay_used[l] || !(near >> l & 1)) continue;
+                make |= 1u << l;
+                if (xbr) xbr_at(l, width, lines, sx, sy, k, blk[l]);
+                else if (k == 4) epx4_at(l, width, lines, sx, sy, blk[l]);
+                else epx_at(l, width, lines, sx, sy, k, blk[l]);
+            }
+            for (unsigned j = 0; j < k; j++)
+                for (unsigned i = 0; i < k; i++) {
+                    bool as_e = true;
+                    for (int l = 0; l < 4; l++) {
+                        q[l] = make >> l & 1 ? &blk[l][j * k + i] : E[l];
+                        if (q[l] != E[l] && !equal(q[l], E[l])) as_e = false;
+                    }
+                    o[j * hw + i] = as_e ? ce : compose_lp(q[0], q[1], q[2], q[3], lay_backdrop[sy]);
+                }
         }
     }
     hi_scale = k; hi_width = hw; hi_height = hh;
@@ -625,7 +871,8 @@ void vdp_render_line(unsigned line)
     draw_window(line, a, width);
     draw_sprites(line, s, pack ? s2 : NULL, width);
     if (smoothing) keep_layers(line, width, b, a, s, pack ? s2 : NULL, backdrop);
-    if (pack && line_packed) compose_blended(row, width, a, b, s, s2, backdrop);
+    lay_hblend[line] = false;
+    if (pack && line_packed) lay_hblend[line] = compose_blended(row, width, a, b, s, s2, backdrop);
     else for (unsigned x = 0; x < width; x++) {
         const px *top;
         if      (s[x].col && s[x].pri) top = &s[x];

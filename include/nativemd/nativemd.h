@@ -136,7 +136,8 @@ unsigned nmd_framebuffer_stride(void);
  * Smoothing (a picture option, not the VDP; render.c): 0 off (the VDP's picture), 1 soft
  * edges (each element's outline partly transparent over what is behind it), 2-4 the picture
  * at that scale, each element (plane B, plane A, the window, each sprite) scaled on its own
- * with EPX (Scale2x / 3x) so outlines never blend between elements. Between frames; from the
+ * with EPX (Scale2x / 3x) so outlines never blend between elements; 5-7 the same at 2x-4x
+ * with xBR (xBR-lv2: smoother curves, edges antialiased over what is behind). Between frames; from the
  * next frame (or nmd_render_again). nmd_framebuffer then gives the scaled picture
  * (nmd_get_render_scale x the console's size). Not machine state.
  */
