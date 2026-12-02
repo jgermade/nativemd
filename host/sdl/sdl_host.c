@@ -156,7 +156,10 @@ struct nmd_sdl {
     int                 blur_w, blur_h;
     hud_font           *font_small;          /* the hints, the notes' small text */
     hud_font           *font_count;          /* the slots' counters: digits as tall as the icons */
-    hud_font           *font_live;           /* the game's lives at the top right */
+    hud_font           *font_live;           /* the game's lives at the top right (no status image) */
+    bool              (*status_image)(uint32_t *argb, int max_w, int max_h, int *w, int *h);
+    SDL_Texture        *status_tex;          /* the game's status as it draws it, read when the menu opens */
+    int                 status_w, status_h;
     SDL_Texture        *live_icon;
     int                 live_w, live_h;
     uint64_t            menu_t0;             /* the menu (or its page) shown since: its animation */
@@ -732,6 +735,16 @@ static void menu_open(nmd_sdl *s)
     if (s->place_tex) { SDL_DestroyTexture(s->place_tex); s->place_tex = NULL; }
     static uint32_t img[320 * 160];
     int w, h;
+    if (s->status_tex) { SDL_DestroyTexture(s->status_tex); s->status_tex = NULL; }
+    if (s->status_image && s->status_image(img, 320, 160, &w, &h)) {   /* the game's status */
+        s->status_tex = SDL_CreateTexture(s->renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, w, h);
+        if (s->status_tex) {
+            SDL_UpdateTexture(s->status_tex, NULL, img, w * 4);
+            SDL_SetTextureBlendMode(s->status_tex, SDL_BLENDMODE_BLEND);
+            s->status_w = w;
+            s->status_h = h;
+        }
+    }
     if (s->place_image && s->place_image(img, 320, 160, &w, &h)) {   /* the game's own title */
         s->place_tex = SDL_CreateTexture(s->renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, w, h);
         if (s->place_tex) {
@@ -971,7 +984,14 @@ static void draw_menu(nmd_sdl *s)
         }
         /* the game being played: its first counter (Sonic 1: the lives) at the top right,
          * the icon and the number as tall, as the slots show them */
-        if (s->counters) {
+        if (s->status_tex) {                            /* as the game draws it, at its size */
+            ANIM(0.05);
+            float k = floorf((float)oh / 224.0f + 0.5f);
+            if (k < 1) k = 1;
+            SDL_FRect b = { (float)ow - pad - (float)s->status_w * k, pad + dy, (float)s->status_w * k, (float)s->status_h * k };
+            SDL_SetTextureAlphaMod(s->status_tex, (Uint8)(255 * an));
+            SDL_RenderCopyF(r, s->status_tex, NULL, &b);
+        } else if (s->counters) {
             static nmd_counter now[2];
             int nc = s->counters(now, 2);
             if (nc > 0) {
@@ -1780,6 +1800,10 @@ void nmd_sdl_set_options(nmd_sdl *s, const nmd_option *options, size_t count)
 
 void nmd_sdl_set_place(nmd_sdl *s, void (*place)(char *out, size_t size)) { s->place = place; }
 void nmd_sdl_set_counters(nmd_sdl *s, int (*counters)(nmd_counter *out, int max)) { s->counters = counters; }
+void nmd_sdl_set_status_image(nmd_sdl *s, bool (*status_image)(uint32_t *argb, int max_w, int max_h, int *w, int *h))
+{
+    s->status_image = status_image;
+}
 void nmd_sdl_set_place_image(nmd_sdl *s, bool (*place_image)(uint32_t *argb, int max_w, int max_h, int *w, int *h))
 {
     s->place_image = place_image;

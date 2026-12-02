@@ -148,6 +148,9 @@ typedef struct nmd_game {
      * icon (0xAARRGGBB, at most 16 x 24, the console's pixels) and a value; returns how many.
      * Reads only; NULL: none. */
     int              (*counters)(struct nmd_counter *out, int max);
+    /* The game's status as it draws it (Sonic 1: its lives counter), for the top right of
+     * the host's menu; as place_image. */
+    bool             (*status_image)(uint32_t *argb, int max_w, int max_h, int *w, int *h);
 } nmd_game;
 
 /* Parse the header of a ROM image. Returns false if the image is too small. */
