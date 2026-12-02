@@ -108,7 +108,7 @@ struct nmd_sdl {
     /* Savestates: files save_base.N.nmsv (nmd_sdl_set_savestates; empty: none). */
     char                save_base[1024];
     int                 save_slot;           /* 1-5 */
-    char                save_msg[160];       /* the last save / load's outcome */
+    char                save_msg[224];       /* the last save / load's outcome */
     uint64_t            save_msg_until;      /* while playing: shown until (performance counter) */
 };
 
