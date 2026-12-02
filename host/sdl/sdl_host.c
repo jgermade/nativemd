@@ -7,6 +7,9 @@
  * VSync: with the display's refresh within 1.5 % of the game's rate, presenting with
  * VSync paces the game (no tearing, no drift beyond that 1.5 %); at other refresh rates
  * (144 Hz, 50 Hz...) VSync only avoids tearing and the clock keeps the game's own rate.
+ * A display at a multiple of the game's rate (120, 180, 240 Hz: within 1.5 % of 2-4 times
+ * it) is paced the same way, each frame presented on that many refreshes (vsync_every):
+ * the clock against a 120 Hz VSync would make a frame wait a refresh more now and then.
  * A present that returns without waiting (macOS does not wait for a window that is hidden,
  * occluded or on another desktop) would let the game run as fast as it can: a frame that
  * comes well before the refresh period is held by the clock instead.
@@ -75,6 +78,7 @@ struct nmd_sdl {
     uint64_t            next;        /* performance counter of the next frame */
     bool                quit, paused, fullscreen;
     bool                vsync, vsync_paces, fast_forward;
+    int                 vsync_every;         /* refreshes per frame when VSync paces (1-4) */
     int                 display_hz;
     char                region[8];
     char                title[96];
@@ -146,7 +150,8 @@ static void draw_hud(nmd_sdl *s)
     ROW("FPS", "%.1f / %.2f", s->fps, rate);
     if (s->capacity > 0) ROW("Max", "%.0f fps (%.1fx)", s->capacity, s->capacity / rate);
     ROW("Region", "%s, %s Hz", s->region, rate < 55 ? "50" : "60");
-    ROW("VSync", "%s", !s->vsync ? "off" : s->vsync_paces ? "on" : "on (clock paces)");
+    if (s->vsync_paces && s->vsync_every > 1) ROW("VSync", "on (1 frame / %d refreshes)", s->vsync_every);
+    else ROW("VSync", "%s", !s->vsync ? "off" : s->vsync_paces ? "on" : "on (clock paces)");
     ROW("Display", "%d Hz", s->display_hz);
     if (!s->vsync_paces) ROW("Delay", "%s", s->fd_on ? "on, idle (needs VSync pacing)" : "off");
     else if (s->fd_on) ROW("Delay", "%.1f ms, %u missed", s->fd_delay_ms, s->fd_misses);
@@ -254,10 +259,17 @@ static void update_vsync(nmd_sdl *s)
     SDL_DisplayMode m;
     int hz = SDL_GetCurrentDisplayMode(SDL_GetWindowDisplayIndex(s->window), &m) == 0 ? m.refresh_rate : 0;
     double rate = 1.0 / s->frame_s;
-    s->vsync_paces = s->vsync && hz > 0 && fabs(hz - rate) / rate < 0.015;
+    s->vsync_paces = false;
+    s->vsync_every = 1;
+    for (int k = 1; k <= 4 && s->vsync && hz > 0; k++)
+        if (fabs(hz - k * rate) / (k * rate) < 0.015) { s->vsync_paces = true; s->vsync_every = k; break; }
     s->display_hz = hz;
-    fprintf(stderr, "nativemd: vsync %s (display %d Hz, game %.2f Hz%s)\n", s->vsync ? "on" : "off", hz, rate,
+    s->unwaited = false;
+    s->unwaited_streak = 0;
+    fprintf(stderr, "nativemd: vsync %s (display %d Hz, game %.2f Hz%s", s->vsync ? "on" : "off", hz, rate,
             s->vsync_paces ? ": vsync paces the game" : s->vsync ? ": the clock paces the game" : "");
+    if (s->vsync_paces && s->vsync_every > 1) fprintf(stderr, ", each frame on %d refreshes", s->vsync_every);
+    fprintf(stderr, ")\n");
 }
 
 static void toggle_fullscreen(nmd_sdl *s)
@@ -837,13 +849,13 @@ static void pace(nmd_sdl *s, const uint32_t *argb, int width, int height)
         /* Unless it does not (macOS: the window hidden, occluded, on another desktop):
          * three frames in a row well inside the refresh period, and the clock holds each
          * frame to the period until a present waits again. */
-        double period = s->display_hz > 0 ? 1.0 / s->display_hz : s->frame_s;
+        double period = s->display_hz > 0 ? 1.0 / s->display_hz : s->frame_s;   /* a refresh */
         bool fast = s->fd_vblank && now - s->fd_vblank < (uint64_t)(period * 0.85 * (double)freq);
         s->unwaited_streak = fast ? s->unwaited_streak + 1 : 0;
         if (s->unwaited && s->present_ticks > (uint64_t)(period * 0.25 * (double)freq)) s->unwaited = false;
         else if (s->unwaited_streak >= 3) s->unwaited = true;
         if (s->unwaited) {
-            uint64_t until = s->fd_vblank + (uint64_t)(period * (double)freq);
+            uint64_t until = s->fd_vblank + (uint64_t)(s->frame_s * (double)freq);
             while ((now = SDL_GetPerformanceCounter()) < until) {
                 uint64_t left_ms = (until - now) * 1000 / freq;
                 if (left_ms > 2) SDL_Delay((uint32_t)(left_ms - 1));
@@ -852,6 +864,8 @@ static void pace(nmd_sdl *s, const uint32_t *argb, int width, int height)
             s->next = 0;
             return;
         }
+        for (int i = 1; i < s->vsync_every; i++) draw(s, argb, width, height);   /* the same frame again */
+        if (s->vsync_every > 1) now = SDL_GetPerformanceCounter();
         s->next = 0;
         frame_delay(s, now);
         return;
