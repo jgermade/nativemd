@@ -43,7 +43,7 @@ static unsigned wide_off(unsigned width) { return width > 320 ? (width - 320) / 
  * art pack also its transparency (255 - alpha; 0 = opaque) and a replacement colour
  * (0xFFRRGGBB; 0 = CRAM's colour of col). */
 typedef struct { uint8_t col, pri, tr, fx; uint32_t argb; uint8_t id; } px;   /* fx: an hblend tile */
-static int smoothing;                                   /* nmd_set_smoothing: 0 off, 1 soft edges, 2-4 EPX, 5-7 xBR */
+static int smoothing;                                   /* nmd_set_smoothing: 0 off, 1 soft edges, 2-4 EPX, 5-7 xBR, 8 soft edges (xBR) */
 /* id: the element the pixel is from (smoothing, below): 1 plane B, 2 plane A, 3 the window,
  * 4 + n the sprite table's entry n. */
 
@@ -400,6 +400,8 @@ void nmd_wide_blank(unsigned left, unsigned right)
  * - soft edges (1): the 3x picture below averaged back to the console's resolution
  *   (antialiasing by coverage of the shapes each element's upscaling rebuilds);
  * - xBR 2x / 3x / 4x (5-7): as below with xBR instead of EPX (xbr_at, further down);
+ * - soft edges (xBR) (8): soft edges from xBR's 3x instead of EPX's (one-pixel details and
+ *   diagonals inside elements softer);
  * - 2x / 3x / 4x: each layer scaled with EPX (Scale2x / Scale3x; 4x = 2x twice), a pixel's
  *   neighbours "the same" only when of the same element and colour (empty = empty): corners
  *   and diagonals of each element rounded inside its own outline, then composed pixel by
@@ -438,7 +440,7 @@ static void keep_layers(unsigned line, unsigned width, const px *b, const px *a,
     lay_kind[line] = 0;
 }
 
-void nmd_set_smoothing(int mode) { smoothing = mode < 0 || mode > 7 ? 0 : mode; }
+void nmd_set_smoothing(int mode) { smoothing = mode < 0 || mode > 8 ? 0 : mode; }
 int  nmd_get_smoothing(void) { return smoothing; }
 
 /* One pixel from the four layers (B, A, S, S2) and the backdrop: the VDP's priority order,
@@ -836,6 +838,35 @@ static void ml_layers(unsigned w, unsigned h)
     }
 }
 
+/*
+ * Soft edges, one-pixel details inside an element (the user: a lone highlight, a notch in
+ * an eye's edge stayed hard): EPX keeps a pixel whose opposite neighbours match (a lone
+ * pixel, a bump, a notch). Where 3 or 4 of its sides are one colour X of the same element
+ * (not empty: outlines stay whole), its 3 x 3 block is rounded toward X: the corner
+ * sub-pixels between two X sides become X (4 sides: a diamond, 5 / 9 of the pixel left; 3
+ * sides: the two corners on the middle X side's ends).
+ */
+static void bump_round(int l, unsigned w, unsigned h, unsigned x, unsigned y, lp o[9])
+{
+    const lp *E = &lay[l][y][x];
+    if (!E->id) return;
+    const lp *nb[4] = { y ? E - NMD_FB_WIDTH : NULL, x + 1 < w ? E + 1 : NULL,
+                        y + 1 < h ? E + NMD_FB_WIDTH : NULL, x ? E - 1 : NULL };   /* up right down left */
+    for (int k = 0; k < 4; k++) {
+        const lp *X = nb[k];
+        if (!X || !X->id || X->id != E->id || same(X, E)) continue;
+        unsigned sides = 0;
+        for (int j = 0; j < 4; j++) if (nb[j] && same(nb[j], X)) sides |= 1u << j;
+        if (__builtin_popcount(sides) < 3) continue;
+        /* a corner between two X sides: up + right 2, right + down 8, down + left 6, left + up 0 */
+        if ((sides & 1) && (sides & 2)) o[2] = *X;
+        if ((sides & 2) && (sides & 4)) o[8] = *X;
+        if ((sides & 4) && (sides & 8)) o[6] = *X;
+        if ((sides & 8) && (sides & 1)) o[0] = *X;
+        return;
+    }
+}
+
 /* Layer l's pixel (x, y) as MLAA leaves it (*m), when it changed it. */
 static bool ml_pixel(int l, unsigned x, unsigned y, lp *m)
 {
@@ -867,7 +898,8 @@ static void finish(void)
      * coverage of the shapes each element's own upscaling rebuilds: outlines and inner
      * contours rounded, not blurred; elements apart). Computed only where a layer has an
      * edge: elsewhere the 9 pixels are the pixel itself and so is their average. */
-    if (smoothing == 1) {
+    if (smoothing == 1 || smoothing == 8) {
+        if (smoothing == 8) xbr_tables();
         ml_layers(width, lines);
         for (unsigned y = 0; y < lines; y++) {
             if (lay_kind[y]) continue;
@@ -886,7 +918,11 @@ static void finish(void)
                     if (!(edge >> l & 1)) continue;
                     lp m;
                     if (ml_pixel(l, x, y, &m)) for (int i = 0; i < 9; i++) sub[l][i] = m;   /* MLAA's */
-                    else epx_at(l, width, lines, x, y, 3, sub[l]);
+                    else {
+                        if (smoothing == 8) xbr_at(l, width, lines, x, y, 3, sub[l]);   /* soft edges (xBR) */
+                        else epx_at(l, width, lines, x, y, 3, sub[l]);
+                        bump_round(l, width, lines, x, y, sub[l]);
+                    }
                 }
                 /* the source's colour: the line as drawn (its layers composed alike) */
                 uint32_t ce = lay_hblend[y] ? compose_lp(E[0], E[1], E[2], E[3], lay_backdrop[y])
