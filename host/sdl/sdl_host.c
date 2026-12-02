@@ -29,6 +29,17 @@
  * depth aimed at, and the gaps so far (dry: the queue ran out, a cut in the sound;
  * dropped: a frame's samples skipped); the window title counts them, and they are printed
  * at exit.
+ *
+ * The menu (Esc, or a controller's Back): the game holds while it is open, the picture
+ * dimmed behind it. Graphics (window size, fullscreen, VSync, frame delay, early display,
+ * the statistics panel, and the game's options in section "Graphics", e.g. widescreen) and
+ * the game's other options under their sections (nmd_game.options: its mods), changed at once
+ * (an option's note says when one waits, e.g. for the next level); Quit. Up / Down choose,
+ * Left / Right change; Enter / A on an option shows it alone in a bar at the bottom (the
+ * picture uncovered, redrawn after each change: nmd_render_again), where Up / Down step
+ * through the options and Enter goes back to the whole menu; Esc / B / Back return to the
+ * game. It opens again as it was left (the item, the bar or the whole menu). Buttons held when it closes
+ * reach the game only once released (Enter would otherwise press Start).
  */
 #include <math.h>
 #include <stdio.h>
@@ -79,6 +90,13 @@ struct nmd_sdl {
     unsigned            fd_cost_i, fd_misses, fd_good;
     uint64_t            fd_vblank;           /* when the last present returned */
     uint64_t            fd_upload;           /* this frame's texture upload (counter ticks) */
+    /* The menu. */
+    bool                menu_open, hud_forced, suppress_pad;
+    bool                menu_bar;            /* the selected option alone, at the bottom */
+    bool                redraw;              /* an option changed: the picture drawn again */
+    int                 menu_sel;
+    const nmd_option   *options;             /* the game's (nmd_sdl_set_options) */
+    int                 option_count;
 };
 
 #define AUDIO_RATE     48000
@@ -89,7 +107,9 @@ struct nmd_sdl {
 #define AUDIO_MAX_ADJ  0.005         /* most a frame's samples are stretched or squeezed */
 
 /* The HUD is on while Caps Lock is; V and F (VSync, frame delay) act only then. */
-static bool hud_on(void) { return (SDL_GetModState() & KMOD_CAPS) != 0; }
+static bool caps_on(void) { return (SDL_GetModState() & KMOD_CAPS) != 0; }
+static nmd_sdl *the_host;                              /* the menu's "statistics" switch */
+static bool hud_on(void) { return caps_on() || (the_host && the_host->hud_forced); }
 
 /* ---- The HUD (Caps Lock on): Inter text drawn at the window's resolution over the picture -- */
 static void draw_hud(nmd_sdl *s)
@@ -231,6 +251,262 @@ static void open_first_pad(nmd_sdl *s)
         }
 }
 
+/* ---- The menu ------------------------------------------------------------------------ */
+enum { M_CONTINUE, M_SCALE, M_FULLSCREEN, M_VSYNC, M_DELAY, M_EARLY, M_STATS, M_OPTION, M_QUIT, M_HEADER };
+typedef struct { int kind, option; const char *text; } menu_item;
+
+static const char *option_section(const nmd_option *o) { return o->section ? o->section : "Game"; }
+
+/* Continue; Graphics: the host's video settings and the game's "Graphics" options; the
+ * game's other sections in the order they first appear; Quit. Headers are not selectable. */
+static int menu_items(const nmd_sdl *s, menu_item *it)
+{
+    int n = 0;
+    it[n++] = (menu_item){ M_CONTINUE, -1, NULL };
+    it[n++] = (menu_item){ M_HEADER, -1, "Graphics" };
+    static const int video[] = { M_SCALE, M_FULLSCREEN, M_VSYNC, M_DELAY, M_EARLY, M_STATS };
+    for (int i = 0; i < 6; i++) it[n++] = (menu_item){ video[i], -1, NULL };
+    for (int i = 0; i < s->option_count; i++)
+        if (!strcmp(option_section(&s->options[i]), "Graphics")) it[n++] = (menu_item){ M_OPTION, i, NULL };
+    for (int i = 0; i < s->option_count; i++) {
+        const char *sec = option_section(&s->options[i]);
+        bool first = strcmp(sec, "Graphics") != 0;
+        for (int j = 0; j < i && first; j++) if (!strcmp(option_section(&s->options[j]), sec)) first = false;
+        if (!first) continue;
+        it[n++] = (menu_item){ M_HEADER, -1, sec };
+        for (int j = i; j < s->option_count && n < 94; j++)
+            if (!strcmp(option_section(&s->options[j]), sec)) it[n++] = (menu_item){ M_OPTION, j, NULL };
+    }
+    it[n++] = (menu_item){ M_QUIT, -1, NULL };
+    return n;
+}
+
+static int window_scale(const nmd_sdl *s)
+{
+    int w, h;
+    SDL_GetWindowSize(s->window, &w, &h);
+    int k = (h + 112) / 224;
+    return k < 1 ? 1 : k > 8 ? 8 : k;
+}
+
+static void set_window_scale(nmd_sdl *s, int k)
+{
+    if (s->fullscreen) return;
+    int lw = s->tex_w > 320 ? s->tex_w : 320;
+    SDL_SetWindowSize(s->window, lw * k, 224 * k);
+    SDL_SetWindowPosition(s->window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+}
+
+static const char *const off_on[] = { "off", "on" };
+
+/* An item's label and value text; returns the value count (0: an action). */
+static int menu_text(const nmd_sdl *s, menu_item m, const char **label, char *value, size_t vsize)
+{
+    switch (m.kind) {
+    case M_HEADER:     *label = m.text; value[0] = 0; return 0;
+    case M_CONTINUE:   *label = "Continue"; value[0] = 0; return 0;
+    case M_QUIT:       *label = "Quit"; value[0] = 0; return 0;
+    case M_SCALE:      *label = "Window size";
+        if (s->fullscreen) snprintf(value, vsize, "fullscreen");
+        else snprintf(value, vsize, "%dx", window_scale(s));
+        return 8;
+    case M_FULLSCREEN: *label = "Fullscreen";  snprintf(value, vsize, "%s", off_on[s->fullscreen]); return 2;
+    case M_VSYNC:      *label = "VSync";       snprintf(value, vsize, "%s", off_on[s->vsync]); return 2;
+    case M_DELAY:      *label = "Frame delay";
+        snprintf(value, vsize, "%s", !s->fd_on ? "off" : s->vsync_paces ? "on" : "on (idle: needs VSync pacing)");
+        return 2;
+    case M_EARLY:      *label = "Early display"; snprintf(value, vsize, "%s", off_on[nmd_get_early_display()]); return 2;
+    case M_STATS:      *label = "Statistics";  snprintf(value, vsize, "%s", off_on[s->hud_forced]); return 2;
+    default: {
+        const nmd_option *o = &s->options[m.option];
+        int v = o->get ? o->get() : 0, count = o->count > 0 ? o->count : 2;
+        const char *const *vals = o->values ? o->values : off_on;
+        *label = o->label ? o->label : o->name;
+        snprintf(value, vsize, "%s", v >= 0 && v < count ? vals[v] : "?");
+        return count;
+    }
+    }
+}
+
+/* Left / right (dir -1 / +1) on an item; Enter = +1. */
+static void menu_change(nmd_sdl *s, menu_item m, int dir)
+{
+    switch (m.kind) {
+    case M_HEADER:   break;
+    case M_CONTINUE: s->menu_open = false; return;
+    case M_QUIT:     s->quit = true; s->menu_open = false; return;
+    case M_SCALE: {
+        int k = window_scale(s) + dir;
+        set_window_scale(s, k < 1 ? 1 : k > 8 ? 8 : k);
+        break;
+    }
+    case M_FULLSCREEN: toggle_fullscreen(s); break;
+    case M_VSYNC:      s->vsync = !s->vsync; update_vsync(s); break;
+    case M_DELAY:      s->fd_on = !s->fd_on; break;
+    case M_EARLY:      nmd_set_early_display(!nmd_get_early_display()); break;
+    case M_STATS:      s->hud_forced = !s->hud_forced; break;
+    default: {
+        const nmd_option *o = &s->options[m.option];
+        int count = o->count > 0 ? o->count : 2, v = o->get ? o->get() : 0;
+        if (o->set) o->set(((v + dir) % count + count) % count);
+        break;
+    }
+    }
+    s->redraw = true;
+}
+
+static void menu_key(nmd_sdl *s, int key)   /* 'u' 'd' 'l' 'r' 'e' (enter) 'b' (back) */
+{
+    menu_item it[96];
+    int n = menu_items(s, it);
+    if (s->menu_sel >= n) s->menu_sel = n - 1;
+    int k = it[s->menu_sel].kind;
+    bool action = k == M_CONTINUE || k == M_QUIT || k == M_HEADER;
+    switch (key) {
+    case 'u': case 'd': {
+        int step = key == 'u' ? n - 1 : 1;
+        do s->menu_sel = (s->menu_sel + step) % n;      /* the bar: settings only */
+        while (it[s->menu_sel].kind == M_HEADER ||
+               (s->menu_bar && (it[s->menu_sel].kind == M_CONTINUE || it[s->menu_sel].kind == M_QUIT)));
+        break;
+    }
+    case 'l': if (!action) menu_change(s, it[s->menu_sel], -1); break;
+    case 'r': if (!action) menu_change(s, it[s->menu_sel], +1); break;
+    case 'e':
+        if (action) menu_change(s, it[s->menu_sel], +1);   /* Continue, Quit */
+        else s->menu_bar = !s->menu_bar;                    /* the option alone / the whole menu */
+        break;
+    case 'b': s->menu_open = false; break;
+    }
+    if (!s->menu_open) s->suppress_pad = true;          /* held buttons wait for a release */
+}
+
+/* The selected option alone, in a bar at the bottom: "< value >" and its note. */
+static void draw_menu_bar(nmd_sdl *s, int ow, int oh)
+{
+    SDL_Renderer *r = s->renderer;
+    int px = oh / 30 > 12 ? oh / 30 : 12;
+    s->font = hud_font_get(r, s->font, px);
+    if (!s->font) return;
+    menu_item it[96];
+    int n = menu_items(s, it);
+    if (s->menu_sel >= n) return;
+    char value[64], text[160];
+    const char *label;
+    menu_text(s, it[s->menu_sel], &label, value, sizeof value);
+    const char *note = it[s->menu_sel].kind == M_OPTION ? s->options[it[s->menu_sel].option].note : NULL;
+    float lh = hud_line_height(s->font), pad = (float)px * 0.8f;
+    snprintf(text, sizeof text, "%s", label);
+    float lw = hud_text_width(s->font, text), gap = (float)px * 1.5f;
+    char shown[80];
+    snprintf(shown, sizeof shown, "<  %s  >", value);
+    float vw = hud_text_width(s->font, shown), nw = note ? hud_text_width(s->font, note) : 0;
+    float w = lw + gap + vw, h = lh + 2 * pad + (note ? lh * 1.1f : 0);
+    if (w < nw) w = nw;
+    w += 2 * pad;
+    SDL_FRect bar = { ((float)ow - w) / 2, (float)oh - h - pad, w, h };
+    SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
+    SDL_SetRenderDrawColor(r, 14, 16, 26, 220);
+    SDL_RenderFillRectF(r, &bar);
+    float x = bar.x + (bar.w - lw - gap - vw) / 2, y = bar.y + pad;
+    SDL_SetRenderDrawColor(r, 245, 245, 250, 255);
+    hud_text_draw(r, s->font, x, y, text);
+    SDL_SetRenderDrawColor(r, 255, 230, 90, 255);
+    hud_text_draw(r, s->font, x + lw + gap, y, shown);
+    if (note) {
+        SDL_SetRenderDrawColor(r, 160, 170, 190, 255);
+        hud_text_draw(r, s->font, bar.x + (bar.w - nw) / 2, y + lh * 1.1f, note);
+    }
+    SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE);
+}
+
+static void draw_menu(nmd_sdl *s)
+{
+    SDL_Renderer *r = s->renderer;
+    SDL_RenderSetLogicalSize(r, 0, 0);
+    int ow, oh;
+    SDL_GetRendererOutputSize(r, &ow, &oh);
+    if (s->menu_bar) {
+        draw_menu_bar(s, ow, oh);
+        SDL_SetRenderDrawColor(r, 0, 0, 0, 255);
+        SDL_RenderSetLogicalSize(r, s->tex_w > 320 ? s->tex_w : 320, s->tex_h);
+        return;
+    }
+    SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
+    SDL_SetRenderDrawColor(r, 0, 0, 0, 140);            /* the picture dimmed */
+    SDL_RenderFillRect(r, NULL);
+    int px = oh / 30 > 12 ? oh / 30 : 12;
+    s->font = hud_font_get(r, s->font, px);
+    if (s->font) {
+        menu_item it[96];
+        int n = menu_items(s, it);
+        float lh = hud_line_height(s->font) * 1.25f, pad = (float)px, lw = 0, vw = 0;
+        char value[64];
+        const char *label;
+        for (int i = 0; i < n; i++) {
+            menu_text(s, it[i], &label, value, sizeof value);
+            float a = hud_text_width(s->font, label), b = hud_text_width(s->font, value);
+            if (a > lw) lw = a;
+            if (b > vw) vw = b;
+        }
+        float arrows = hud_text_width(s->font, "<  ") * 2, gap = (float)px * 2;
+        float w = lw + gap + vw + arrows + 2 * pad;
+        float nw = 0;                                   /* the widest note */
+        for (int i = 0; i < s->option_count; i++)
+            if (s->options[i].note && hud_text_width(s->font, s->options[i].note) > nw)
+                nw = hud_text_width(s->font, s->options[i].note);
+        /* title 1.2, the items (a header 0.2 more), the gap before Quit 0.3, the note's line 1.4 */
+        int headers = 0;
+        for (int i = 0; i < n; i++) headers += it[i].kind == M_HEADER;
+        float h = (1.2f + (float)n + (float)headers * 0.2f + 0.3f + (s->option_count ? 1.4f : 0)) * lh + 2 * pad;
+        if (w < nw + 2 * pad) w = nw + 2 * pad;
+        if (w < (float)ow * 0.4f) w = (float)ow * 0.4f;
+        SDL_FRect panel = { ((float)ow - w) / 2, ((float)oh - h) / 2, w, h };
+        SDL_SetRenderDrawColor(r, 14, 16, 26, 235);
+        SDL_RenderFillRectF(r, &panel);
+        float y = panel.y + pad;
+        SDL_SetRenderDrawColor(r, 255, 230, 90, 255);
+        hud_text_draw(r, s->font, panel.x + pad, y, "Paused");
+        y += lh * 1.2f;
+        const char *note = NULL;
+        for (int i = 0; i < n; i++) {
+            if (it[i].kind == M_HEADER) {
+                SDL_SetRenderDrawColor(r, 120, 130, 150, 255);
+                hud_text_draw(r, s->font, panel.x + pad, y + lh * 0.2f, it[i].text);
+                y += lh * 1.2f;
+                continue;
+            }
+            if (it[i].kind == M_QUIT) y += lh * 0.3f;
+            int count = menu_text(s, it[i], &label, value, sizeof value);
+            bool sel = i == s->menu_sel;
+            if (sel) {
+                SDL_FRect bar = { panel.x + pad * 0.5f, y - lh * 0.1f, panel.w - pad, lh };
+                SDL_SetRenderDrawColor(r, 60, 70, 110, 255);
+                SDL_RenderFillRectF(r, &bar);
+                if (it[i].kind == M_OPTION) note = s->options[it[i].option].note;
+            }
+            SDL_SetRenderDrawColor(r, 245, 245, 250, 255);
+            hud_text_draw(r, s->font, panel.x + pad + (it[i].kind == M_CONTINUE || it[i].kind == M_QUIT ? 0 : pad), y, label);
+            if (count) {
+                float vx = panel.x + panel.w - pad - arrows / 2 - vw;
+                SDL_SetRenderDrawColor(r, 255, 230, 90, 255);
+                if (sel) hud_text_draw(r, s->font, vx - arrows / 2, y, "<");
+                hud_text_draw(r, s->font, vx + (vw - hud_text_width(s->font, value)) / 2, y, value);
+                if (sel) hud_text_draw(r, s->font, vx + vw + arrows / 4, y, ">");
+            }
+            y += lh;
+        }
+        if (note) {                                     /* the selected option's note, below Quit */
+            SDL_SetRenderDrawColor(r, 160, 170, 190, 255);
+            float tw = hud_text_width(s->font, note);
+            hud_text_draw(r, s->font, panel.x + (panel.w - tw) / 2, y + lh * 0.4f, note);
+        }
+    }
+    SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE);
+    SDL_SetRenderDrawColor(r, 0, 0, 0, 255);
+    SDL_RenderSetLogicalSize(r, s->tex_w > 320 ? s->tex_w : 320, s->tex_h);
+}
+
 static void handle_events(nmd_sdl *s)
 {
     SDL_Event e;
@@ -238,8 +514,24 @@ static void handle_events(nmd_sdl *s)
         switch (e.type) {
         case SDL_QUIT: s->quit = true; break;
         case SDL_KEYDOWN:
+            if (s->menu_open) {                         /* the menu has the keys (repeat too) */
+                switch (e.key.keysym.sym) {
+                case SDLK_UP:    menu_key(s, 'u'); break;
+                case SDLK_DOWN:  menu_key(s, 'd'); break;
+                case SDLK_LEFT:  menu_key(s, 'l'); break;
+                case SDLK_RIGHT: menu_key(s, 'r'); break;
+                case SDLK_RETURN: case SDLK_KP_ENTER: case SDLK_SPACE:
+                    if (!e.key.repeat) menu_key(s, 'e');
+                    break;
+                case SDLK_ESCAPE: case SDLK_BACKSPACE:
+                    if (!e.key.repeat) menu_key(s, 'b');
+                    break;
+                default: break;
+                }
+                break;
+            }
             if (e.key.repeat) break;
-            if (e.key.keysym.sym == SDLK_ESCAPE) s->quit = true;
+            if (e.key.keysym.sym == SDLK_ESCAPE) s->menu_open = true;   /* at the last item chosen */
             else if ((e.key.keysym.sym == SDLK_RETURN || e.key.keysym.sym == SDLK_KP_ENTER) &&
                      (e.key.keysym.mod & (KMOD_ALT | KMOD_GUI)))
                 toggle_fullscreen(s);                   /* Alt+Enter (Cmd+Enter on macOS) */
@@ -250,6 +542,24 @@ static void handle_events(nmd_sdl *s)
                 if (s->audio && s->muted) SDL_ClearQueuedAudio(s->audio);
             }
             else if (e.key.keysym.sym == SDLK_v && hud_on()) { s->vsync = !s->vsync; update_vsync(s); }
+            break;
+        case SDL_CONTROLLERBUTTONDOWN:
+            if (!s->menu_open) {
+                if (e.cbutton.button == SDL_CONTROLLER_BUTTON_BACK || e.cbutton.button == SDL_CONTROLLER_BUTTON_GUIDE)
+                    s->menu_open = true;                /* at the last item chosen */
+                break;
+            }
+            switch (e.cbutton.button) {
+            case SDL_CONTROLLER_BUTTON_DPAD_UP:    menu_key(s, 'u'); break;
+            case SDL_CONTROLLER_BUTTON_DPAD_DOWN:  menu_key(s, 'd'); break;
+            case SDL_CONTROLLER_BUTTON_DPAD_LEFT:  menu_key(s, 'l'); break;
+            case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: menu_key(s, 'r'); break;
+            case SDL_CONTROLLER_BUTTON_A: case SDL_CONTROLLER_BUTTON_START: menu_key(s, 'e'); break;
+            case SDL_CONTROLLER_BUTTON_B: case SDL_CONTROLLER_BUTTON_BACK: case SDL_CONTROLLER_BUTTON_GUIDE:
+                menu_key(s, 'b');
+                break;
+            default: break;
+            }
             break;
         case SDL_CONTROLLERDEVICEADDED: open_first_pad(s); break;
         case SDL_CONTROLLERDEVICEREMOVED:
@@ -263,14 +573,30 @@ static void handle_events(nmd_sdl *s)
     }
 }
 
+/* The width that fills the window (nmd_set_fit_width): its proportion x 224 lines, a
+ * multiple of 16, 320 below 336, at most NMD_WIDTH_MAX & ~15. */
+static unsigned fit_width(const nmd_sdl *s)
+{
+    int ow, oh;
+    if (SDL_GetRendererOutputSize(s->renderer, &ow, &oh) != 0 || oh <= 0) return 0;
+    unsigned w = (unsigned)((224.0 * ow / oh + 8) / 16) * 16, max = NMD_WIDTH_MAX & ~15u;
+    return w < 336 ? 320 : w > max ? max : w;
+}
+
 static void draw(nmd_sdl *s, const uint32_t *argb, int width, int height)
 {
+    unsigned fit = fit_width(s);
+    nmd_set_fit_width(fit);
     if (width != s->tex_w || height != s->tex_h) {
         if (s->texture) SDL_DestroyTexture(s->texture);
         s->texture = SDL_CreateTexture(s->renderer, SDL_PIXELFORMAT_ARGB8888,
                                        SDL_TEXTUREACCESS_STREAMING, width, height);
+        int k = s->tex_w ? window_scale(s) : 0;          /* a new width (widescreen): the same scale */
+        bool wider = s->tex_w && (width > 320 ? width : 320) != (s->tex_w > 320 ? s->tex_w : 320) &&
+                     (unsigned)(width > 320 ? width : 320) != fit;   /* not when it follows the window */
         s->tex_w = width;
         s->tex_h = height;
+        if (wider && k) set_window_scale(s, k);
         SDL_RenderSetLogicalSize(s->renderer, width > 320 ? width : 320, height);   /* H32 stretched to 320 */
     }
     uint64_t t0 = SDL_GetPerformanceCounter();
@@ -280,6 +606,7 @@ static void draw(nmd_sdl *s, const uint32_t *argb, int width, int height)
     SDL_Rect src = { 0, 0, width, height }, dst = { 0, 0, lw, height };
     SDL_RenderCopy(s->renderer, s->texture, &src, &dst);
     if (hud_on()) draw_hud(s);                          /* Caps Lock on: the HUD */
+    if (s->menu_open) draw_menu(s);
     s->fd_upload = SDL_GetPerformanceCounter() - t0;
     SDL_RenderPresent(s->renderer);
 }
@@ -347,11 +674,17 @@ static void pace(nmd_sdl *s, const uint32_t *argb, int width, int height)
 {
     draw(s, argb, width, height);
     handle_events(s);
-    while (s->paused && !s->quit) {                     /* P: hold the game here */
+    while ((s->paused || s->menu_open) && !s->quit) {   /* P or the menu: hold the game here */
         SDL_Delay(16);
         handle_events(s);
+        if (s->redraw) {                                /* an option changed: its effect shown */
+            s->redraw = false;
+            nmd_render_again();
+            argb = nmd_framebuffer(&width, &height);
+        }
         draw(s, argb, width, height);
     }
+    s->redraw = false;
     const uint8_t *keys = SDL_GetKeyboardState(NULL);
     uint64_t freq = SDL_GetPerformanceFrequency(), now = SDL_GetPerformanceCounter();
     uint64_t step = (uint64_t)(s->frame_s * (double)freq);
@@ -451,7 +784,7 @@ static uint16_t poll_pad(void *user, int port, uint64_t frame)
 {
     (void)frame;
     nmd_sdl *s = user;
-    if (port != 0) return 0;
+    if (port != 0 || s->menu_open) return 0;
     const uint8_t *k = SDL_GetKeyboardState(NULL);
     uint16_t b = 0;
     if (k[SDL_SCANCODE_UP])    b |= NMD_PAD_UP;
@@ -483,6 +816,10 @@ static uint16_t poll_pad(void *user, int port, uint64_t frame)
         if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)) b |= NMD_PAD_Z;
         if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_BACK)) b |= NMD_PAD_MODE;
         if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_START)) b |= NMD_PAD_START;
+    }
+    if (s->suppress_pad) {                              /* after the menu: until all released */
+        if (b) return 0;
+        s->suppress_pad = false;
     }
     return b;
 }
@@ -519,6 +856,9 @@ nmd_sdl *nmd_sdl_open(const char *title, const char *region, int scale, bool ful
         free(s);
         return NULL;
     }
+    /* No text input: SDL starts it by default, and on macOS holding a letter key (A / S / D
+     * are pad buttons) then opens the accent picker, which takes the keyboard's focus. */
+    SDL_StopTextInput();
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "nearest");
     SDL_RenderSetIntegerScale(s->renderer, SDL_FALSE);
     snprintf(s->title, sizeof s->title, "%s", title);
@@ -535,6 +875,7 @@ nmd_sdl *nmd_sdl_open(const char *title, const char *region, int scale, bool ful
     s->fd_margin_ms = 2.0;
     const char *fd = getenv("NMD_FRAME_DELAY");
     s->fd_on = !(fd && !strcmp(fd, "0"));
+    the_host = s;
     return s;
 }
 
@@ -546,6 +887,22 @@ nmd_host nmd_sdl_host(nmd_sdl *s)
 }
 
 bool nmd_sdl_quit_requested(const nmd_sdl *s) { return s->quit; }
+
+void nmd_sdl_set_options(nmd_sdl *s, const nmd_option *options, size_t count)
+{
+    s->options = options;
+    s->option_count = (int)(count > 48 ? 48 : count);
+}
+
+/* The width that fills the desktop display (as fit_width for the window): for a game whose
+ * widescreen starts in "auto", the window opens at the screen's proportion. */
+int nmd_sdl_display_fit_width(const nmd_sdl *s)
+{
+    SDL_DisplayMode m;
+    if (SDL_GetDesktopDisplayMode(SDL_GetWindowDisplayIndex(s->window), &m) != 0 || m.h <= 0) return 320;
+    unsigned w = (unsigned)((224.0 * m.w / m.h + 8) / 16) * 16, max = NMD_WIDTH_MAX & ~15u;
+    return (int)(w < 336 ? 320 : w > max ? max : w);
+}
 
 void nmd_sdl_set_width(nmd_sdl *s, int width)
 {

@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "play.h"
+#include "pack_load.h"
 #include "oracle/oracle.h"
 #include "sdl/sdl_host.h"
 
@@ -15,7 +16,7 @@ static void fatal_handler(const char *msg)
 
 int nmd_play_main(int argc, char **argv, const nmd_game *game, const char *default_idle)
 {
-    const char *rom_path = NULL, *idle = default_idle, *syms[4];
+    const char *pack_dir = NULL, *rom_path = NULL, *idle = default_idle, *syms[4];
     int nsyms = 0, scale = 3;
     bool fullscreen = false, vsync = true, overseas = true;
     nmd_video video = NMD_VIDEO_NTSC;
@@ -42,6 +43,7 @@ int nmd_play_main(int argc, char **argv, const nmd_game *game, const char *defau
         else if (!strcmp(a, "--late-display"))   early = false;   /* the contract's frame order */
         else if (!strcmp(a, "--width") && v)      { width = atoi(v); i++; }   /* a wide picture (mod) */
         else if (!strcmp(a, "--mod") && v)        i++;      /* a game mod's switch: the game reads it */
+        else if (!strcmp(a, "--pack") && v)       { pack_dir = v; i++; }   /* an art pack (mod) */
         else if (a[0] != '-' && !rom_path)        rom_path = a;
         else { rom_path = NULL; break; }
     }
@@ -55,7 +57,7 @@ int nmd_play_main(int argc, char **argv, const nmd_game *game, const char *defau
                         "  --region  jp (60 Hz, Japan), us (60 Hz, default), eu (50 Hz; --pal)\n"
                         "keys: arrows, A/S/D = A/B/C, Z/X/C = X/Y/Z, Enter = Start, P = pause, "
                         "Tab = fast forward, Caps Lock = HUD (FPS, vsync, rate), V = vsync, F = frame delay (both with the HUD on), M = mute, Alt+Enter (Cmd+Enter) = fullscreen, "
-                        "Esc = quit\n", argv[0]);
+                        "Esc = menu (video, mods, quit)\n", argv[0]);
         return 2;
     }
     FILE *f = fopen(rom_path, "rb");
@@ -72,10 +74,20 @@ int nmd_play_main(int argc, char **argv, const nmd_game *game, const char *defau
     nmd_sdl *sdl = nmd_sdl_open(title, region, scale, fullscreen, vsync, video);
     if (!sdl) return 2;
     if (width && (width <= 320 || width > NMD_WIDTH_MAX)) { fprintf(stderr, "--width: 321-%d\n", NMD_WIDTH_MAX); return 2; }
+    /* A game whose "width" option starts at "auto" (its widescreen follows the window): with
+     * no --width, the window opens at the display's proportion, which auto then fills. */
+    for (size_t i = 0; !width && i < game->option_count; i++) {
+        const nmd_option *o = &game->options[i];
+        if (!strcmp(o->name, "width") && o->values && o->get && o->get() >= 0 && o->get() < o->count &&
+            !strcmp(o->values[o->get()], "auto"))
+            nmd_sdl_set_width(sdl, nmd_sdl_display_fit_width(sdl));
+    }
     nmd_sdl_set_width(sdl, width);
     nmd_config cfg = { .video = video, .overseas = overseas, .host = nmd_sdl_host(sdl), .early_display = early,
                        .width = (unsigned)width };
     if (!nmd_init(&cfg, game, rom, rom_size)) return 2;
+    if (pack_dir && !nmd_pack_load(pack_dir)) return 2;
+    nmd_sdl_set_options(sdl, game->options, game->option_count);
     nmd_set_fatal_handler(fatal_handler);
 
     oracle_setup();

@@ -30,10 +30,11 @@ weakening the verification. Draft; the first one to build is widescreen.
 
 | Capability | What the engine does | Off |
 |---|---|---|
-| Wide picture | `nmd_config.width` > 320 (336-424, multiple of 16): the 320-pixel view in the middle, (width - 320) / 2 more on each side: planes scrolled as the view (H40 planes are 512 px wide: no repeat up to 496), sprites where their 9-bit X reaches (X 128 - side .. 447 + side: up to 52 px a side at 424, with X = 0 still the mask), the window plane in the view only; the host's window for the new aspect | 320 / 256 from the VDP's H40 / H32 |
+| Wide picture | `nmd_config.width` > 320 (336-424, multiple of 16): the 320-pixel view in the middle, (width - 320) / 2 more on each side: planes scrolled as the view (H40 planes are 512 px wide: no repeat up to 496), sprites where their 9-bit X reaches (X 128 - side .. 447 + side, with X = 0 still the mask), the per-line limits the VDP's (20 sprites, 320 dots; sprites wholly in the sides not counted, off-picture ones counted: games use off-screen sprites to fill a line), the window plane in the view only; the host's window for the new aspect | 320 / 256 from the VDP's H40 / H32 |
 | Sprite limits | per-line sprite and dot limits raised (no flicker) | the VDP's 20 / 320 (H40) |
 | Ends blanked | `nmd_wide_blank(left, right)`: the wide picture's first / last pixels black (past a level's ends) | 0, 0 |
-| Art overrides | tiles / palettes replaced at DMA / VRAM-write time from files keyed by source address (ROM offset) | none |
+| Art packs (A) | the renderer draws tiles keyed by their pattern (+ palette line) with a replacement image (true colour, alpha) or an alpha: `nmd_pack_*`, `--pack DIR` | none |
+| Art overrides (B) | tiles / palettes replaced as they are written to VRAM / CRAM, keyed by content, within the console's limits (planned) | none |
 | Input read early | (game mod below; the engine needs nothing) | |
 
 The wide picture changes nothing in VRAM, VDP registers or timing: only the renderer reads
@@ -51,7 +52,7 @@ objects over the wider view.
 |---|---|---|
 | `widescreen` | tile streaming: LoadTilesAsYouMove / DrawChunks draw the columns of the wider view (camera - side - 16 .. camera + 320 + side + 16); objects: ObjPosLoad's load window and `out_of_range` widened by the side, BuildSprites' X culling (the side on each edge); the HUD moved left by the side (its sprites are screen-fixed); screens drawn for 320 (title, special stage, ending, continue, level select): left as they are (the sides show what the planes hold) or blanked | no camera change; ~70 places mention 320 / 160 / the culling window (23 files): each reviewed, few need a hook |
 | `fixbugs` | the disassembly's `FixBugs` branches, one switch each or grouped (sound, collision, debug mode, art) | the C already notes every FixBugs = 0 choice |
-| `input-early` | ReadJoypads also at the start of the main loop's frame (before the game's logic): one frame less input lag | demos read recorded input: off in demo mode |
+| `input-early` | VBlank's ReadJoypads moved to when WaitForVBlank returns (the start of the frame's code): one frame less input lag | moved, not added; demos read recorded input: off in demo mode |
 | `art` | replacement art / palettes through the engine's overrides | |
 
 ## Checks
@@ -112,3 +113,93 @@ the special stage): states captured on the original ROM hold its addresses, so n
 from a state. The disassembly's fixes are reproduced as they are, oddities included (e.g.
 Pow_Delete's `bmi .return`, ChkPartiallyVisible comparing d1 with 224).
 Unused objects (the unused switch $1D, the sideways stomper $45) have none of the hooks.
+
+## input-early: the pad read when the frame's code starts (done 2026-12-01)
+
+The engine samples the pad between frames; Sonic 1 reads it in VBlank, at the end of the
+frame before the code that acts on it. With `--mod input-early` the client defers VBlank's
+ReadJoypads to the moment WaitForVBlank returns: the same read, in the same order with
+respect to the game's own writes to the pad bytes (the level start clears them, so a button
+still held reads as newly pressed), keeping the registers the interrupt would have saved
+(Level_DelayLoop counts in d1: a first version clobbered it), but of a pad one frame newer.
+Hence an equality, the mod's check (the client's `scripts/input_early.sh`): a run with the
+mod and its input one frame later gives, frame by frame, the pictures of the run without
+the mod. Latency (the client's `input_latency.sh`, from the sample to the picture): 3
+frames in the contract's order, 2 with early display, 1 with early display and the mod.
+Off in demos (recorded input).
+
+## Art packs: kind A, at render time (2026-12-01)
+
+Decided with the user: both kinds of art override, A first. A tile's art reaches VRAM
+decompressed (Sonic 1: Nemesis, Kosinski, by the game's code), so a pack is keyed by what
+the renderer sees, the tile's pattern (its 32 bytes) and optionally its palette line, not by
+a ROM address.
+
+- Engine (`src/pack.c`, `nativemd.h`): `nmd_pack_alpha(pattern, line, alpha)` (the tile's
+  own colours, blended; `nmd_pack_alphas`: one alpha per colour index, e.g. highlights
+  opaque), `nmd_pack_hblend(pattern, line, on)` (where the tile is, empty pixels included,
+  and nothing opaque of another tile in front, the finished picture blended 1-2-1 across
+  columns: what composite video did to 1-pixel dithered stripes, e.g. a waterfall's water
+  every other column with the background between), `nmd_pack_image(pattern, line, argb[64])` (an 8x8 true-colour
+  replacement with alpha, flipped as the tile), `nmd_pack_clear`. A cache of the 2048 VRAM
+  tiles re-resolves a tile when its 32 bytes change (no VRAM write path involved). The
+  renderer: with no entry, the VDP's composition unchanged (same pictures, checked by
+  frame hashes); with entries, pixels carry an alpha and a colour and are blended in the
+  VDP's priority order over the layers below and the backdrop. The VDP keeps only the first
+  sprite's pixel; with a pack, the first sprite pixel behind a translucent one is kept too,
+  so a see-through sprite shows the sprite behind it. Not machine state.
+- Harness: `--pack DIR` (hybrid and play) reads `DIR/pack.txt` (`harness/pack_load.c`):
+  `alpha PATTERN LINE ALPHA`, `alphas PATTERN LINE A0 .. A15`, `pattern PATTERN LINE REPL`,
+  `hblend PATTERN LINE` and
+  `image PATTERN LINE FILE X Y [ALPHA]` (PNG via stb_image).
+- `test_render`: alpha over the backdrop / plane B / a sprite, a palette line's entry, an
+  image (its alpha 0 hides the tile's pixel; flips), a sprite behind a translucent one,
+  clearing.
+- First use: Sonic 1's `transparency` mod (the client): the shield and the invincibility
+  stars drawn every frame, at an alpha, instead of flickering.
+- Next: 2x / 4x images; a tool listing the tiles of a frame with their patterns (to write
+  packs); kind B.
+
+## Options: mods changed while playing (2026-12-01)
+
+The user asked for a pause menu with the video options and the mods. A game declares its
+options in `nmd_game.options` (`nmd_option`, cart.h: name, label, value labels, get / set,
+a note); the engine only carries them. `nmd_set_width` / `nmd_set_early_display` change
+those settings between frames.
+
+- Desktop host (`host/sdl`): Esc (a controller's Back) opens the menu; the game holds, the
+  picture dimmed behind. Video: window size, fullscreen, VSync, frame delay, early display,
+  statistics (the HUD, also Caps Lock); Game: the game's options; Continue, Quit. Up /
+  Down, Left / Right (Enter / A: next value), Esc / B / Back closes; buttons held when it
+  closes reach the game only after a release. A new picture width keeps the window's scale.
+- Headless runs: `--set NAME=VALUE@N` sets an option after frame N, as the menu would
+  (hybrid tools), for checks and screenshots of changes while playing.
+- Sonic 1 (client `mods.c`): widescreen 320 / 352 / 384 / 400 / 416 (the planes drawn
+  again at the next VBlank in a level: the strips only draw what scrolls in), its HUD
+  place, transparency off / soft / normal / strong, input latency (early read), fix bugs.
+  Mods off, the hooks cost nothing: check.sh unchanged.
+- Width: the engine rounds to a multiple of 16, so the `--width 424` used before was 416;
+  the option offers 416. Not yet: options saved between runs.
+- Sections (the user's layout): an option's `section` names its heading; "Graphics" joins
+  the host's video settings (Sonic 1: widescreen and its HUD), the rest follow under their
+  own ("Mods"). The transparencies are separate options (shield, invincibility stars,
+  waterfalls, the distant waterfall), which needed hblend per layer: the same kind of
+  dithering in plane A (foreground waterfalls) and plane B (the distant one).
+- The menu's bar (asked by the user): Enter on an option leaves it alone in a bar at the
+  bottom, the picture uncovered; Left / Right change it and the picture is drawn again from
+  the VDP's state (`nmd_render_again`; an HINT's mid-screen changes are not redone), Up /
+  Down step through the options, Enter returns to the whole menu, Esc to the game; Esc
+  reopens the menu as it was left.
+- Widescreen's level ends (the user): by default the sides past a level's start / end now
+  show the level again (the client reads layout X past the ends a chunk, 256 px, back
+  inside: the first / last chunk repeated) instead of nmd_wide_blank's black, which stays
+  as the option "Level ends: black".
+- Widescreen "auto" (the user): the host sets `nmd_set_fit_width` every frame, the width that
+  fills its window (224 lines scaled to the window's height, a multiple of 16, 320 below
+  336, up to 416), and does not resize the window for a width that follows it; Sonic 1's
+  "auto" applies it at each VBlank when it changes (planes redrawn in levels).
+- `nmd_pack_select_flip(flip)`: entries registered next are for one flip (H / V as drawn); the
+  exact flip wins over any. For sprites whose mirrored halves share tiles but should look
+  different (Sonic 1's shield shine sweeping across). The tile cache is now invalidated by a
+  generation counter (no clearing: entries can change every few frames).
+

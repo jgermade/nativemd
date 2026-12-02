@@ -140,6 +140,91 @@ const uint32_t *nmd_framebuffer(int *width, int *height);
  */
 void nmd_wide_blank(unsigned left, unsigned right);
 
+/* Between frames (e.g. from a host's menu): nmd_config.width (0 or 336-424; the picture's
+ * width from the next frame) and early_display (the frame order from the next frame; each
+ * frame keeps one VBlank either way). */
+void     nmd_set_width(unsigned width);
+unsigned nmd_get_width(void);
+void     nmd_set_early_display(bool on);
+bool     nmd_get_early_display(void);
+/* Between frames: the picture drawn again from the VDP's state as it is now (a host's menu
+ * showing an option's effect while the game holds). Every line with the same registers,
+ * CRAM and scroll: a frame's mid-screen changes (an HINT's palette) are not redone. */
+void     nmd_render_again(void);
+/* The picture width that would fill the host's window or screen (224 lines scaled to its
+ * height: 320, or 336-416 in steps of 16), set by the host as the window changes; a game's
+ * "auto" widescreen follows it. 0: no host has said (keep the game's own choice). */
+void     nmd_set_fit_width(unsigned width);
+unsigned nmd_get_fit_width(void);
+
+/*
+ * Art packs (a mod; docs/mods.md, "Art overrides", kind A): the renderer draws some 8x8
+ * tiles differently. An entry is keyed by a tile's pattern (its 32 bytes in VRAM, 4 bits a
+ * pixel, as the VDP stores them) and a palette line (0-3, or -1: any line; an entry for the
+ * line wins over one for any line). nmd_pack_alpha: the tile's own colours at `alpha`
+ * (0 = invisible .. 255 = opaque), blended over what is behind it (the layers below in the
+ * VDP's priority order, then the backdrop). nmd_pack_image: an 8x8 replacement,
+ * 0xAARRGGBB, row-major as the tile is stored (flips apply to it as to the tile); its alpha
+ * blends the same way (0: nothing drawn there, even where the tile had a colour).
+ * Registering a key again replaces its entry. Not machine state: VRAM, CRAM and the game
+ * are untouched; with no entry the picture is the VDP's.
+ */
+void nmd_pack_alpha(const uint8_t pattern[32], int palette, uint8_t alpha);
+/* The tile drawn with another pattern (same format, colours from its palette line as the
+ * VDP's): e.g. dithering's empty pixels filled, the alphas (by index) then apply to it. */
+void nmd_pack_pattern(const uint8_t pattern[32], int palette, const uint8_t replacement[32]);
+/* Up to 4 replacement patterns: each place the tile is drawn at in a plane (its cell in the
+ * plane's name table) picks one by a fixed hash of that cell, so a tile repeated across a
+ * plane does not repeat its look (e.g. noise): the same cell keeps its variant (no flicker,
+ * nothing changes while scrolling); a period of the plane's size. Sprites use the first. */
+void nmd_pack_pattern_variants(const uint8_t pattern[32], int palette, int n, const uint8_t replacements[][32]);
+/* The variants picked by the cell's column only: every cell of a column of the plane draws the
+ * same one (e.g. something that runs down the column across tiles: one variant all along). */
+void nmd_pack_variants_by_column(const uint8_t pattern[32], int palette, bool on);
+/*
+ * A column signal (NULL: none): where the tile is in a plane, its pixel at the plane's
+ * (x, y) takes the colour index signal[x mod 8][(y + offset[x]) mod 32], offset being the
+ * plane's per-column offsets (nmd_pack_column_offsets; 0 until set). The tile's own pixels
+ * are not used: something that runs down columns across tiles with no seam (it is read at
+ * the plane's height), each column moved on its own by its offset (e.g. streams falling at
+ * their own speeds: the game changes the offsets each frame). Alphas by index apply.
+ */
+void nmd_pack_column_signal(const uint8_t pattern[32], int palette, const uint8_t signal[8][32]);
+/*
+ * Streaks (0, 0: none): drops drawn over the tile where it is in a plane, each a head
+ * (head_argb) and a tail running up from it, its colour and alpha going linearly to
+ * tail_argb at its end, blended over the tile as drawn (its pattern, alphas). The drops
+ * are the plane's: nmd_pack_streak_state gives, for each of its 512 pixel columns,
+ * per_column (up to 16) heads (the plane's y, wrapping at its height) and lengths (0: none);
+ * the game moves them each frame (e.g. rain or a waterfall's drops at their own speeds).
+ */
+void nmd_pack_streaks(const uint8_t pattern[32], int palette, uint32_t head_argb, uint32_t tail_argb);
+void nmd_pack_streak_state(int plane, int per_column, const uint16_t *head, const uint8_t *length);
+/* The tile's colour indices (bit i: index i, bit 0: its empty pixels) the column signal
+ * replaces; the others keep the tile's own (e.g. grass at a waterfall's foot). All by default. */
+void nmd_pack_column_signal_mask(const uint8_t pattern[32], int palette, uint16_t mask);
+/* Plane 0 (A) or 1 (B): an offset (rows) for each of its 512 pixel columns. */
+void nmd_pack_column_offsets(int plane, const uint8_t offsets[512]);
+/* nmd_pack_alpha with one alpha per colour index 0-15 (e.g. highlights opaque, the rest see-through). */
+void nmd_pack_alphas(const uint8_t pattern[32], int palette, const uint8_t alpha[16]);
+void nmd_pack_image(const uint8_t pattern[32], int palette, const uint32_t argb[64]);
+/*
+ * Where the tile is (its empty pixels included) and nothing opaque of another tile is in
+ * front, the finished picture is blended across columns, 1-2-1: what a composite video
+ * signal did to the 1-pixel stripes games dithered for it (a waterfall's water every other
+ * column, the background between), the stripes merged into a see-through mix. `layers`:
+ * where the tile counts (NMD_PACK_*; 0 = off), e.g. the same art in plane A only.
+ */
+enum { NMD_PACK_PLANE_A = 1, NMD_PACK_PLANE_B = 2, NMD_PACK_SPRITES = 4, NMD_PACK_WINDOW = 8, NMD_PACK_ALL = 15 };
+void nmd_pack_hblend(const uint8_t pattern[32], int palette, unsigned layers);
+void nmd_pack_clear(void);
+/* The flip (bit 0 H, bit 1 V, as the name table / sprite draws the tile; -1: any, the
+ * default) that the entries registered next are for: the same tile can then look different
+ * flipped (e.g. a sprite's mirrored halves). An entry for the exact flip wins over one for
+ * any flip; each entry is complete (alphas, pattern... set for it). */
+void nmd_pack_select_flip(int flip);
+bool nmd_pack_active(void);
+
 /*
  * Machine state snapshot (docs/harness.md, "State files"): CPU registers,
  * RAM, VRAM, CRAM, VSRAM, VDP registers, Z80 RAM, the VDP / I/O / Z80

@@ -2,7 +2,7 @@
  * test_render.c - the VDP renderer (src/render.c) on hand-made VRAM, CRAM, VSRAM and
  * registers: the backdrop, plane B and A tiles with flips and palettes, priorities
  * between planes and sprites, horizontal scroll per line, the window, the sprite link
- * list and its per-line limit, the display-off backdrop.
+ * list and its per-line limit, the display-off backdrop; the wide picture; art packs.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -106,8 +106,199 @@ static void test_wide(void)
     nmd_run_frames(1);
     CHECK(pixel(39, 8) == 0xFF000000u && pixel(40, 8) == WHITE && pixel(368, 8) == 0xFF000000u &&
           pixel(359, 100) == BLUE, "wide: blanked up to the view only");
+    /* The per-line limits in a wide picture: 21 sprites in the view on a line, the 21st
+     * dropped as on the VDP; one wholly in the left side drawn without counting. */
+    nmd_wide_blank(0, 0);
+    for (unsigned i = 1; i <= 21; i++) sprite(i, 128 + 100, 0, i + 1, 0x2003, 128 + 8 * i);
+    sprite(22, 128 + 100, 0, 0, 0x2003, 128 - 30);      /* view x -30: in the side */
+    sprite(0, 0, 0, 1, 0x0002, 0);
+    nmd_run_frames(1);
+    CHECK(pixel(40 + 8 * 20, 100) == WHITE && pixel(40 + 8 * 21, 100) != WHITE,
+          "wide: the view's 21st sprite on a line dropped: %08X", pixel(40 + 8 * 21, 100));
+    CHECK(pixel(10, 100) == WHITE, "wide: a sprite in the side drawn without counting: %08X", pixel(10, 100));
+    sprite(0, 0, 0, 0, 0x0002, 0);
     nmd_wide_blank(0, 0);
     setup_width = 0;
+}
+
+/* Art packs (nmd_pack_*, a mod): an alpha for a tile's colours, an image replacing a tile
+ * (flipped as the tile), an entry for one palette line, sprites blended over planes. */
+static uint32_t mix(uint32_t over, uint32_t under, unsigned alpha)
+{
+    uint32_t r = 0xFF000000u;
+    for (int sh = 0; sh < 24; sh += 8)
+        r |= (uint32_t)((((over >> sh) & 0xFF) * alpha + ((under >> sh) & 0xFF) * (255 - alpha) + 127) / 255) << sh;
+    return r;
+}
+static void test_pack(void)
+{
+    setup();
+    uint8_t green[32], one[32];
+    memcpy(green, vram + 32 * 2, 32);                   /* tile 2: all colour 4 */
+    memcpy(one, vram + 32 * 1, 32);                     /* tile 1: top-left pixel colour 3 */
+    put16(0xC000, 0x0002);                              /* plane A (0,0): tile 2 */
+    put16(0xC000 + 2, 0x2002);                          /* (1,0): tile 2, palette line 1 */
+    nmd_run_frames(1);
+    CHECK(pixel(0, 0) == GREEN && !nmd_pack_active(), "pack: none yet");
+
+    nmd_pack_alpha(green, 0, 128);                      /* line 0 only */
+    nmd_run_frames(1);
+    CHECK(pixel(0, 0) == mix(GREEN, BLUE, 128), "pack: alpha over the backdrop: %08X", pixel(0, 0));
+    CHECK(pixel(8, 0) == 0xFF000000u, "pack: another line untouched: %08X", pixel(8, 0));   /* line 1, colour 4: black */
+
+    put16(0xE000, 0x2003);                              /* plane B below: tile 3, line 1 (white) */
+    nmd_run_frames(1);
+    CHECK(pixel(0, 0) == mix(GREEN, WHITE, 128), "pack: alpha over plane B: %08X", pixel(0, 0));
+
+    sprite(0, 128 + 0, 0, 0, 0x0002, 128 + 0);          /* a sprite of tile 2 on top */
+    nmd_run_frames(1);
+    CHECK(pixel(0, 0) == mix(GREEN, mix(GREEN, WHITE, 128), 128), "pack: sprite over plane A over plane B: %08X", pixel(0, 0));
+    sprite(0, 128 + 0, 0, 1, 0x0002, 128 + 0);          /* the translucent sprite first, */
+    sprite(1, 128 + 0, 0, 0, 0x2003, 128 + 0);          /* an opaque one (white) behind it */
+    nmd_run_frames(1);
+    CHECK(pixel(0, 0) == mix(GREEN, WHITE, 128), "pack: the sprite behind a translucent one: %08X", pixel(0, 0));
+    uint8_t dots[32] = { 0 };                           /* tile 4: a translucent tile, mostly index 0 */
+    dots[0] = 0x40;
+    memcpy(vram + 32 * 4, dots, 32);
+    nmd_pack_alpha(dots, -1, 128);
+    sprite(0, 128 + 0, 0, 1, 0x0004, 128 + 0);
+    nmd_run_frames(1);
+    CHECK(pixel(1, 0) == WHITE && pixel(0, 0) == mix(GREEN, WHITE, 128),
+          "pack: through a translucent sprite's empty pixels, the sprite behind is opaque: %08X %08X", pixel(1, 0), pixel(0, 0));
+    sprite(1, 128 + 0, 0, 0, 0x0002, 128 + 0);          /* translucent behind translucent: */
+    nmd_run_frames(1);                                  /* the first only (no double blend) */
+    CHECK(pixel(0, 0) == mix(GREEN, mix(GREEN, WHITE, 128), 128),   /* sprite 0, plane A, plane B */
+          "pack: two translucent sprites not blended twice: %08X", pixel(0, 0));
+    sprite(0, 0, 0, 0, 0x0002, 0);
+
+    uint32_t img[64] = { 0 };
+    img[7] = 0xFFFFFF00u;                               /* stored column 7 of row 0: yellow */
+    nmd_pack_image(one, -1, img);
+    put16(0xC000 + 4, 0x0001);                          /* (2,0): tile 1 */
+    put16(0xC000 + 6, 0x0801);                          /* (3,0): tile 1, H flip */
+    nmd_run_frames(1);
+    CHECK(pixel(16, 0) == BLUE && pixel(23, 0) == 0xFFFFFF00u, "pack: image (its alpha 0 hides the tile's own pixel): %08X %08X", pixel(16, 0), pixel(23, 0));
+    CHECK(pixel(24, 0) == 0xFFFFFF00u && pixel(31, 0) == BLUE, "pack: image flipped as the tile");
+
+    uint8_t by_index[16];
+    memset(by_index, 255, sizeof by_index);
+    by_index[4] = 64;                                   /* colour 4 (green) at 64, the rest opaque */
+    nmd_pack_alphas(green, 0, by_index);
+    nmd_run_frames(1);
+    CHECK(pixel(0, 0) == mix(GREEN, WHITE, 64), "pack: alpha by colour index: %08X", pixel(0, 0));
+
+    /* hblend: plane A tile 5 with colour 4 (green) in even columns, empty in odd ones, over
+     * plane B's white: the stripes merged. */
+    uint8_t stripes[32];
+    memset(stripes, 0x40, 32);
+    memcpy(vram + 32 * 5, stripes, 32);
+    /* A replacement pattern: tile 5's empty columns filled with colour 4, alpha 64 by index. */
+    uint8_t full[32];
+    memset(full, 0x44, 32);
+    nmd_pack_clear();
+    put16(0xC000 + 64 * 2 * 2, 0x0005);
+    put16(0xE000 + 64 * 2 * 2, 0x2003);
+    put16(0xE000 + 64 * 2 * 2 + 2, 0x2003);
+    nmd_pack_pattern(stripes, -1, full);
+    nmd_pack_alphas(stripes, -1, by_index);              /* colour 4 at 64 */
+    nmd_run_frames(1);
+    CHECK(pixel(2, 16) == mix(GREEN, WHITE, 64) && pixel(3, 16) == mix(GREEN, WHITE, 64),
+          "pattern: the filled pixel drawn like the others: %08X %08X", pixel(2, 16), pixel(3, 16));
+
+    nmd_pack_clear();
+    put16(0xC000 + 64 * 2 * 2, 0x0005);                 /* plane A (0,2): tile 5, line 16 */
+    put16(0xE000 + 64 * 2 * 2, 0x2003);                 /* plane B below: white */
+    put16(0xE000 + 64 * 2 * 2 + 2, 0x2003);
+    nmd_run_frames(1);
+    CHECK(pixel(2, 16) == GREEN && pixel(3, 16) == WHITE, "hblend: sharp stripes before");
+    nmd_pack_hblend(stripes, -1, NMD_PACK_PLANE_B);    /* another layer: nothing */
+    nmd_run_frames(1);
+    CHECK(pixel(2, 16) == GREEN && pixel(3, 16) == WHITE, "hblend: only in its layers");
+    nmd_pack_hblend(stripes, -1, NMD_PACK_PLANE_A);
+    nmd_run_frames(1);
+    /* 1-2-1: green between whites and white between greens both give (128, 255, 128). */
+    CHECK(pixel(2, 16) == 0xFF80FF80u && pixel(3, 16) == 0xFF80FF80u, "hblend: stripes merged: %08X %08X",
+          pixel(2, 16), pixel(3, 16));
+    CHECK(pixel(9, 16) == WHITE, "hblend: plane B beside the tile untouched: %08X", pixel(9, 16));
+
+    /* An entry for one flip: tile 1 H-flipped at (3,0) drawn with the image, unflipped at
+     * (2,0) as the tile itself. */
+    nmd_pack_clear();
+    nmd_pack_select_flip(1);
+    nmd_pack_image(one, -1, img);
+    nmd_pack_select_flip(-1);
+    nmd_run_frames(1);
+    CHECK(pixel(16, 0) == RED && pixel(31, 0) == BLUE && pixel(24, 0) == 0xFFFFFF00u,
+          "pack: an entry for the H flip only: %08X %08X", pixel(16, 0), pixel(24, 0));
+
+    /* Variants: tile 2 across 16 cells of plane B's row 4; 4 replacements (colours 2, 3, 4, 5:
+     * black, red, green, blue); the cells pick by place: more than one shows, and each
+     * keeps its own on the next frame. */
+    nmd_pack_clear();
+    uint8_t var[4][32];
+    for (int v = 0; v < 4; v++) memset(var[v], (2 + v) * 0x11, 32);
+    for (unsigned c = 0; c < 16; c++) put16(0xE000 + (4 * 64 + c) * 2, 0x0002);
+    nmd_pack_pattern_variants(green, -1, 4, (const uint8_t (*)[32])var);
+    nmd_run_frames(1);
+    uint32_t seen[16];
+    int distinct = 0;
+    for (unsigned c = 0; c < 16; c++) {
+        seen[c] = pixel((int)c * 8, 32);
+        bool dup = false;
+        for (unsigned k = 0; k < c; k++) dup |= seen[k] == seen[c];
+        distinct += !dup;
+    }
+    nmd_run_frames(1);
+    bool same = true;
+    for (unsigned c = 0; c < 16; c++) same &= pixel((int)c * 8, 32) == seen[c];
+    CHECK(distinct > 1 && same, "pack: variants by place (%d distinct, stable %d)", distinct, same);
+    /* By column: plane B's cells (0, 4) and (0, 5) with the tile draw the same variant. */
+    put16(0xE000 + (5 * 64 + 0) * 2, 0x0002);
+    nmd_pack_variants_by_column(green, -1, true);
+    nmd_run_frames(1);
+    CHECK(pixel(0, 32) == pixel(0, 40), "pack: variants by column: %08X %08X", pixel(0, 32), pixel(0, 40));
+
+    /* A column signal: plane B's cells (0, 4) and (0, 5) with the tile; column 0's signal
+     * colour 3 (red) at rows 32-39, 4 (green) at 40-47, the rest 2; an offset of 8 on
+     * column 0 shifts it up by a cell. */
+    static uint8_t sig[8][32];
+    memset(sig, 2, sizeof sig);
+    for (int r = 0; r < 8; r++) { sig[0][r] = 3; sig[0][8 + r] = 4; }   /* rows 32-39 = 0-7 mod 32 */
+    nmd_pack_column_signal(green, -1, (const uint8_t (*)[32])sig);
+    nmd_run_frames(1);
+    CHECK(pixel(0, 32) == RED && pixel(0, 40) == GREEN && pixel(1, 32) == 0xFF000000u,
+          "pack: column signal: %08X %08X %08X", pixel(0, 32), pixel(0, 40), pixel(1, 32));
+    static uint8_t offs[512];
+    offs[0] = 8;
+    nmd_pack_column_offsets(1, offs);
+    nmd_run_frames(1);
+    CHECK(pixel(0, 32) == GREEN && pixel(1, 32) == 0xFF000000u, "pack: column offsets: %08X", pixel(0, 32));
+    offs[0] = 0;
+    nmd_pack_column_offsets(1, offs);
+    nmd_pack_column_signal_mask(green, -1, 1u << 0);    /* only empty pixels: tile 2 has none */
+    nmd_run_frames(1);
+    uint32_t masked = pixel(0, 32);
+    nmd_pack_column_signal(green, -1, NULL);
+    nmd_run_frames(1);
+    CHECK(masked == pixel(0, 32), "pack: column signal mask keeps the tile's colours: %08X %08X", masked, pixel(0, 32));
+
+    /* Streaks: a drop in plane B's column 3, head at y 39 (opaque white), 4 long, tail
+     * colour transparent: the head white, the pixel above blended, above the tail none. */
+    static uint16_t heads[512];
+    static uint8_t lens[512];
+    heads[3] = 39; lens[3] = 4;
+    nmd_pack_alpha(green, -1, 0);                       /* the tile's own pixels hidden (drops */
+    nmd_pack_streaks(green, -1, 0xFFFFFFFFu, 0x00FFFFFFu);   /* are not drawn over opaque ones) */
+    nmd_pack_streak_state(1, 1, heads, lens);
+    nmd_run_frames(1);
+    uint32_t above_tail = pixel(3, 35);
+    CHECK(pixel(3, 39) == WHITE && pixel(3, 38) != WHITE && pixel(3, 38) != above_tail && pixel(4, 39) != WHITE,
+          "pack: streak: %08X %08X %08X %08X", pixel(3, 39), pixel(3, 38), above_tail, pixel(4, 39));
+    nmd_pack_streaks(green, -1, 0, 0);
+
+    nmd_pack_clear();
+    nmd_run_frames(1);
+    CHECK(pixel(0, 0) == GREEN && pixel(16, 0) == RED && !nmd_pack_active(), "pack: cleared");
 }
 
 int main(void)
@@ -168,6 +359,7 @@ int main(void)
     CHECK(pixel(16, 0) == BLUE && pixel(100, 100) == BLUE, "display off: backdrop");
 
     test_wide();
+    test_pack();
     nmd_shutdown();
     if (failures) { fprintf(stderr, "%d failure(s)\n", failures); return 1; }
     printf("test_render: ok\n");
