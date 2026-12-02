@@ -231,6 +231,28 @@ static void test_pack(void)
     CHECK(pixel(16, 0) == RED && pixel(31, 0) == BLUE && pixel(24, 0) == 0xFFFFFF00u,
           "pack: an entry for the H flip only: %08X %08X", pixel(16, 0), pixel(24, 0));
 
+    /* Variants: tile 2 across 16 cells of plane B's row 4; 4 replacements (colours 2, 3, 4, 5:
+     * black, red, green, blue); the cells pick by place: more than one shows, and each
+     * keeps its own on the next frame. */
+    nmd_pack_clear();
+    uint8_t var[4][32];
+    for (int v = 0; v < 4; v++) memset(var[v], (2 + v) * 0x11, 32);
+    for (unsigned c = 0; c < 16; c++) put16(0xE000 + (4 * 64 + c) * 2, 0x0002);
+    nmd_pack_pattern_variants(green, -1, 4, (const uint8_t (*)[32])var);
+    nmd_run_frames(1);
+    uint32_t seen[16];
+    int distinct = 0;
+    for (unsigned c = 0; c < 16; c++) {
+        seen[c] = pixel((int)c * 8, 32);
+        bool dup = false;
+        for (unsigned k = 0; k < c; k++) dup |= seen[k] == seen[c];
+        distinct += !dup;
+    }
+    nmd_run_frames(1);
+    bool same = true;
+    for (unsigned c = 0; c < 16; c++) same &= pixel((int)c * 8, 32) == seen[c];
+    CHECK(distinct > 1 && same, "pack: variants by place (%d distinct, stable %d)", distinct, same);
+
     nmd_pack_clear();
     nmd_run_frames(1);
     CHECK(pixel(0, 0) == GREEN && pixel(16, 0) == RED && !nmd_pack_active(), "pack: cleared");

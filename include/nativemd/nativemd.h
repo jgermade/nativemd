@@ -173,6 +173,11 @@ void nmd_pack_alpha(const uint8_t pattern[32], int palette, uint8_t alpha);
 /* The tile drawn with another pattern (same format, colours from its palette line as the
  * VDP's): e.g. dithering's empty pixels filled, the alphas (by index) then apply to it. */
 void nmd_pack_pattern(const uint8_t pattern[32], int palette, const uint8_t replacement[32]);
+/* Up to 4 replacement patterns: each place the tile is drawn at in a plane (its cell in the
+ * plane's name table) picks one by a fixed hash of that cell, so a tile repeated across a
+ * plane does not repeat its look (e.g. noise): the same cell keeps its variant (no flicker,
+ * nothing changes while scrolling); a period of the plane's size. Sprites use the first. */
+void nmd_pack_pattern_variants(const uint8_t pattern[32], int palette, int n, const uint8_t replacements[][32]);
 /* nmd_pack_alpha with one alpha per colour index 0-15 (e.g. highlights opaque, the rest see-through). */
 void nmd_pack_alphas(const uint8_t pattern[32], int palette, const uint8_t alpha[16]);
 void nmd_pack_image(const uint8_t pattern[32], int palette, const uint32_t argb[64]);

@@ -44,8 +44,16 @@ static unsigned wide_off(unsigned width) { return width > 320 ? (width - 320) / 
 typedef struct { uint8_t col, pri, tr, fx; uint32_t argb; } px;   /* fx: an hblend tile */
 
 /* A tile pixel through the art pack's entry (pack.c): row / col of the stored tile. */
+/* A plane cell's place, for a pattern's variants: a fixed hash of its name-table cell. */
+static unsigned cell_place(unsigned cx, unsigned cy, unsigned which)
+{
+    uint32_t h = cx * 0x9E3779B1u ^ cy * 0x85EBCA77u ^ which * 0xC2B2AE3Du;
+    h ^= h >> 15; h *= 0x2C1B3C6Du; h ^= h >> 12;
+    return h;
+}
+
 static px pack_pixel(const pack_entry *e, uint8_t pal, uint8_t p, uint8_t pri, unsigned row, unsigned col,
-                     unsigned layer)                    /* NMD_PACK_PLANE_A ... */
+                     unsigned layer, unsigned place)    /* NMD_PACK_PLANE_A ...; place: cell_place */
 {
     px r = { 0, pri, 0, (uint8_t)((pack_entry_hblend(e) & layer) != 0), 0 };
     unsigned alpha;
@@ -56,7 +64,7 @@ static px pack_pixel(const pack_entry *e, uint8_t pal, uint8_t p, uint8_t pri, u
         r.argb = img | 0xFF000000u;
         if (alpha) r.col = p ? (uint8_t)(pal + p) : (uint8_t)(pal + 1);   /* drawn, even on index 0 */
     } else {
-        p = (uint8_t)pack_entry_index(e, p, row, col);  /* a replacement pattern's, if any */
+        p = (uint8_t)pack_entry_index(e, p, row, col, place);   /* a replacement pattern's, if any */
         alpha = pack_entry_alpha(e, p);
         if (p && alpha) r.col = (uint8_t)(pal + p);
     }
@@ -78,7 +86,7 @@ static px cell_pixel(uint16_t name, unsigned x, unsigned y)
     uint8_t p = pattern_pixel(name & 0x7FF, row, col);
     if (nmd_pack_active()) {
         const pack_entry *e = pack_lookup(name & 0x7FF, (name >> 13) & 3, (name >> 11) & 3);
-        if (e) return pack_pixel(e, (uint8_t)(((name >> 13) & 3) * 16), p, (uint8_t)(name >> 15), row, col, NMD_PACK_WINDOW);
+        if (e) return pack_pixel(e, (uint8_t)(((name >> 13) & 3) * 16), p, (uint8_t)(name >> 15), row, col, NMD_PACK_WINDOW, 0);
     }
     px r = { (uint8_t)(p ? ((name >> 13) & 3) * 16 + p : 0), (uint8_t)(name >> 15), 0, 0, 0 };
     return r;
@@ -121,7 +129,8 @@ static void draw_plane(unsigned line, int which, px *out, unsigned width)
             unsigned c = (pxl + k) & 7;
             if (name & 0x0800) c = 7 - c;
             uint8_t b = pat[c >> 1], p = (c & 1) ? (b & 0x0F) : (b >> 4);
-            if (e) { out[x] = pack_pixel(e, pal, p, pri, row, c, which ? NMD_PACK_PLANE_B : NMD_PACK_PLANE_A); continue; }
+            if (e) { out[x] = pack_pixel(e, pal, p, pri, row, c, which ? NMD_PACK_PLANE_B : NMD_PACK_PLANE_A,
+                                       cell_place(pxl >> 3, pyl >> 3, (unsigned)which)); continue; }
             out[x].col = p ? (uint8_t)(pal + p) : 0;
             out[x].pri = pri;
             out[x].tr = 0;
@@ -207,7 +216,7 @@ static void draw_sprites(unsigned line, px *out, px *under, unsigned width)
                 uint8_t p = pattern_pixel(tile, row & 7, col & 7);
                 const pack_entry *pe = pack ? pack_lookup(tile, (name >> 13) & 3, (name >> 11) & 3) : NULL;
                 if (pe) {
-                    px q = pack_pixel(pe, (uint8_t)(((name >> 13) & 3) * 16), p, (uint8_t)(name >> 15), row & 7, col & 7, NMD_PACK_SPRITES);
+                    px q = pack_pixel(pe, (uint8_t)(((name >> 13) & 3) * 16), p, (uint8_t)(name >> 15), row & 7, col & 7, NMD_PACK_SPRITES, 0);
                     /* nothing drawn: the slot stays free; translucent behind translucent (an
                      * object's own pieces overlapping): the first only, as the VDP */
                     if (q.col && !(dst != &out[x] && q.tr)) *dst = q;

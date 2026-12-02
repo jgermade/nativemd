@@ -23,7 +23,8 @@ typedef struct pack_entry {
     uint8_t  alpha[16];         /* by the pixel's colour index (0-255); an image: [0] for all */
     bool     has_image;
     bool     has_pattern;
-    uint8_t  repl[32];          /* has_pattern: the pattern drawn instead (4 bits a pixel) */
+    uint8_t  repl[4][32];       /* has_pattern: the pattern(s) drawn instead (4 bits a pixel) */
+    uint8_t  variants;          /* how many (1-4): a cell picks one by its place */
     uint8_t  hblend;            /* layers (NMD_PACK_*) where the picture is blended across columns */
     uint32_t image[64];         /* 0xAARRGGBB, row-major, unflipped */
 } pack_entry;
@@ -143,10 +144,10 @@ uint8_t pack_entry_alpha(const pack_entry *e, unsigned index) { return e->alpha[
 bool pack_entry_has_image(const pack_entry *e) { return e->has_image; }
 
 /* The colour index at (row, col) of the stored tile: the replacement pattern's, else p. */
-unsigned pack_entry_index(const pack_entry *e, unsigned p, unsigned row, unsigned col)
+unsigned pack_entry_index(const pack_entry *e, unsigned p, unsigned row, unsigned col, unsigned place)
 {
     if (!e->has_pattern) return p;
-    uint8_t b = e->repl[(row & 7) * 4 + ((col & 7) >> 1)];
+    uint8_t b = e->repl[e->variants > 1 ? place % e->variants : 0][(row & 7) * 4 + ((col & 7) >> 1)];
     return (col & 1) ? (b & 0x0Fu) : (b >> 4u);
 }
 
@@ -154,7 +155,19 @@ void nmd_pack_pattern(const uint8_t pattern[32], int palette, const uint8_t repl
 {
     pack_entry *e = add(pattern, palette);
     e->has_pattern = true;
-    memcpy(e->repl, replacement, 32);
+    e->variants = 1;
+    memcpy(e->repl[0], replacement, 32);
+    invalidate();
+}
+
+void nmd_pack_pattern_variants(const uint8_t pattern[32], int palette, int n, const uint8_t replacements[][32])
+{
+    if (n < 1) return;
+    if (n > 4) n = 4;
+    pack_entry *e = add(pattern, palette);
+    e->has_pattern = true;
+    e->variants = (uint8_t)n;
+    for (int i = 0; i < n; i++) memcpy(e->repl[i], replacements[i], 32);
     invalidate();
 }
 unsigned pack_entry_hblend(const pack_entry *e) { return e->hblend; }
