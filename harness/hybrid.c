@@ -16,7 +16,7 @@
  *   --native      no oracle: the engine alone, an address without C is fatal
  *   --rom-writes  ignore (default; traced and reported at the end) or fatal
  *   --screenshot  N:FILE.png: the picture after N frames (repeatable)
- *   --smoothing N  the picture's smoothing (nmd_set_smoothing: 1 soft edges, 2-4 scaled)
+ *   --smoothing N  the picture's smoothing (nmd_set_smoothing: 1 soft edges, 2-4 EPX, 5-7 xBR 2x-4x)
  *   --redrawn N:FILE  after frame N's --set options, the picture drawn again from the VDP's
  *                 state (nmd_render_again) as the play host's menu shows a change, to FILE
  *   --set NAME=VALUE@N: the game's option NAME (nmd_game.options) set to the value labelled
