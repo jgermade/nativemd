@@ -122,6 +122,10 @@ void     nmd_bus_wr16_raw(uint32_t addr, uint16_t v);
 typedef bool (*nmd_cpu_origin_fn)(uint32_t *pc, m68k_regs *regs);
 void nmd_set_cpu_origin(nmd_cpu_origin_fn fn);
 void nmd_run_c(uint32_t addr, nmd_routine_fn fn);
+void nmd_run_c_reset(void);         /* the game's code started over: no C routine running */
+/* Savestates (machine.c): the game's code starts again at entry when the next frame runs. */
+void machine_resume(uint32_t entry, uint32_t then, uint32_t then_a7);
+bool machine_resume_pending(void);
 
 /* Ask the missing-routine handler (nativemd.h); false if none ran it. */
 bool nmd_run_missing_routine(uint32_t addr, bool is_interrupt);
@@ -155,6 +159,9 @@ void     vdp_wr16(uint32_t addr, uint16_t v);
 void     vdp_frame(void (*hint)(void)); /* active display: line loop + HINT */
 /* Line-level steps (vdp_frame is built from these; the oracle uses them). */
 unsigned vdp_active_lines(void);
+void     vdp_set_in_hint(bool on);
+/* The picture as finished (render.c: smoothing): pixels, size, row stride. */
+const uint32_t *render_picture(int *width, int *height, unsigned *stride);      /* machine.c: around an HINT handler (status HBlank) */
 void     vdp_begin_frame(void);
 bool     vdp_line(unsigned line);       /* true when a HINT should be raised */
 void     vdp_end_active(void);          /* VBlank starts; VINT pending */

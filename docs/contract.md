@@ -121,7 +121,13 @@ repository ships ROMs or game assets.
   interrupt that becomes pending while interrupts are masked during init, and fires when
   `SR` is lowered. A decompilation must reproduce the original's observable result by hand
   where that matters.
-  *(Open: a `wait_line(n)` primitive for main-code raster effects.)*
+- **Line waits** (decided 2026-12-02): main code that waits for something inside the frame
+  (Sonic 2's two-player sprites wait for the HINT in the middle of the screen) uses
+  `wait_line()` / `wait_line_until(cond, user)`: the active display then runs line by line,
+  the game resumed after each line (its HINT, if any, taken), until it waits for the frame
+  or the display ends (a line wait still pending goes on into the next frame's lines). Such
+  frames run in the order above even with early display. The oracle's hybrid mode declares
+  such a loop with `--line-wait START:END` (each pass yields a line).
 - **Early display** (an option for play, decided 2026-12-01): a frame can instead run the
   game's code, then VBlank, then the active display. The game's code and VINTs alternate
   as above; only the active display (and its HINTs) moves after VINT, so the picture shows
@@ -144,6 +150,9 @@ repository ships ROMs or game assets.
 - The VBlank status bit reads 1 during VBlank (from the end of active display until the
   game resumes into the next frame's active display) and while the display is disabled.
 - The H/V counter is coarse: it reflects only the scheduler phase.
+- The HBlank status bit reads 1 while an HINT handler runs (the HINT is taken as its line's
+  HBlank starts) and 0 elsewhere (2026-12-02, for Sonic 2's two-player HINT, which waits for
+  it before changing the VDP's registers mid-screen).
 
 ## 6. Z80 and sound
 

@@ -86,6 +86,8 @@ void nmd_run_c(uint32_t addr, nmd_routine_fn fn)
     c_routine = outer;
 }
 
+void nmd_run_c_reset(void) { c_routine = 0; c_depth = 0; }
+
 static nmd_rom_write_site rom_sites[NMD_MAX_ROM_WRITE_SITES];
 static size_t             rom_nsites;
 static uint64_t           rom_other, rom_total;

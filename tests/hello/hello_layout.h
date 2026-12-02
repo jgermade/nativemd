@@ -11,6 +11,7 @@
 #define HELLO_ADDR_VINT     0x000420u
 #define HELLO_ADDR_READPAD  0x000460u /* bsr from VInt; returns the pad in d0.b */
 #define HELLO_ADDR_ERROR    0x0004A0u
+#define HELLO_ADDR_WAITEND  0x000352u /* WaitLoopEnd: after the idle loop (savestates resume here) */
 #define HELLO_CODE_END      0x000500u
 
 /* Data */

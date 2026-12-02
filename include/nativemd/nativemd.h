@@ -130,6 +130,20 @@ const uint8_t *nmd_rom(size_t *size);
 #define NMD_FB_STRIDE 424
 #define NMD_WIDTH_MAX 424
 const uint32_t *nmd_framebuffer(int *width, int *height);
+/* The picture's row stride in pixels: NMD_FB_STRIDE, or with a smoothing scale its width. */
+unsigned nmd_framebuffer_stride(void);
+/*
+ * Smoothing (a picture option, not the VDP; render.c): 0 off (the VDP's picture), 1 soft
+ * edges (each element's outline partly transparent over what is behind it), 2-4 the picture
+ * at that scale, each element (plane B, plane A, the window, each sprite) scaled on its own
+ * with EPX (Scale2x / 3x) so outlines never blend between elements. Between frames; from the
+ * next frame (or nmd_render_again). nmd_framebuffer then gives the scaled picture
+ * (nmd_get_render_scale x the console's size). Not machine state.
+ */
+void     nmd_set_smoothing(int mode);
+int      nmd_get_smoothing(void);
+unsigned nmd_get_render_scale(void);
+void     nmd_render_finish(void);   /* the engine calls it after each frame's display */
 /*
  * A wide picture's ends (a mod; docs/mods.md): the picture's first `left` and last `right`
  * pixels are black, for the parts of the sides past a level's ends, where the planes hold
@@ -207,6 +221,7 @@ void nmd_pack_column_signal_mask(const uint8_t pattern[32], int palette, uint16_
 void nmd_pack_column_offsets(int plane, const uint8_t offsets[512]);
 /* nmd_pack_alpha with one alpha per colour index 0-15 (e.g. highlights opaque, the rest see-through). */
 void nmd_pack_alphas(const uint8_t pattern[32], int palette, const uint8_t alpha[16]);
+/* argb NULL: the entry's image dropped (its pattern and alphas apply again). */
 void nmd_pack_image(const uint8_t pattern[32], int palette, const uint32_t argb[64]);
 /*
  * Where the tile is (its empty pixels included) and nothing opaque of another tile is in
@@ -266,6 +281,18 @@ bool nmd_state_write(const char *path, const nmd_state_image *in);
 bool nmd_state_read(const char *path, nmd_state_image *out); /* versions 1 and 2 */
 /* A delta file (NMDD) against the NMDS file base: only the bytes that differ. */
 bool nmd_state_write_delta(const char *path, const char *base, const nmd_state_image *in);
+
+/*
+ * Savestates (docs/mods.md, "Savestates"; nmd_resume in cart.h). Between frames, the game
+ * started: save writes the machine state with the game's resume point (nmd_game.resume),
+ * load reads one (made with this ROM and game) and applies it; the game's code starts again
+ * at the resume point when the next frame runs (or when the first frame runs: a load before
+ * the first nmd_run_frames starts the game there instead of at reset). On failure they
+ * return false and write why in msg (for the player; file errors included); nothing changes.
+ * File format: docs/harness.md, "State files".
+ */
+bool nmd_savestate_save(const char *path, char *msg, size_t msg_size);
+bool nmd_savestate_load(const char *path, char *msg, size_t msg_size);
 
 /*
  * Routines without C. When call_routine / jump_routine, an interrupt or the

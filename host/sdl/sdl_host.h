@@ -7,7 +7,8 @@
  * Alt+Enter (Cmd+Enter on macOS) = fullscreen, P = pause, Tab (held) = fast forward,
  * Caps Lock on = HUD (frame rate, region and rate, VSync, display refresh; the frame rate is
  * always in the title), V = VSync on / off and F = frame delay on / off (both with the HUD on), M = mute, Esc = the menu
- * (video options, the game's options and mods, quit). X / Y / Z / Mode reach games once io.c has the 6-button protocol.
+ * (savestates, video options, the game's options and mods, quit), F5 / F9 = save / load
+ * the current savestate slot. X / Y / Z / Mode reach games once io.c has the 6-button protocol.
  * Controllers: D-pad or left stick, A / B / X = A / B / C, LB / Y / RB = X / Y / Z,
  * Back = Mode, Start.
  */
@@ -32,7 +33,15 @@ int      nmd_sdl_display_fit_width(const nmd_sdl *s);
 nmd_host nmd_sdl_host(nmd_sdl *s);        /* present_frame, poll_pad, time_us, push_audio */
 /* The game's options (nmd_game.options), listed in the menu (Esc). */
 void     nmd_sdl_set_options(nmd_sdl *s, const nmd_option *options, size_t count);
+/* Savestates in the menu (and F5 / F9): slot N in the file BASE.N.nmsv (e.g. the ROM's path
+ * without its extension: next to the ROM). Not called (or NULL): no savestate items. */
+void     nmd_sdl_set_savestates(nmd_sdl *s, const char *base);
 bool     nmd_sdl_quit_requested(const nmd_sdl *s);
+/* Settings kept between runs: keys "scale", "fullscreen", "vsync", "frame-delay",
+ * "statistics", "slot" (nmd_sdl_setting_key(0..), NULL past the last), values as integers. */
+const char *nmd_sdl_setting_key(int i);
+bool     nmd_sdl_get_setting(nmd_sdl *s, const char *key, char *value, size_t size);
+bool     nmd_sdl_apply_setting(nmd_sdl *s, const char *key, const char *value);
 void     nmd_sdl_close(nmd_sdl *s);
 
 #endif

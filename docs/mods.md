@@ -179,7 +179,7 @@ those settings between frames.
   place, transparency off / soft / normal / strong, input latency (early read), fix bugs.
   Mods off, the hooks cost nothing: check.sh unchanged.
 - Width: the engine rounds to a multiple of 16, so the `--width 424` used before was 416;
-  the option offers 416. Not yet: options saved between runs.
+  the option offers 416. Options saved between runs: docs/harness.md, "Playing" (2026-12-02).
 - Sections (the user's layout): an option's `section` names its heading; "Graphics" joins
   the host's video settings (Sonic 1: widescreen and its HUD), the rest follow under their
   own ("Mods"). The transparencies are separate options (shield, invincibility stars,
@@ -203,3 +203,49 @@ those settings between frames.
   different (Sonic 1's shield shine sweeping across). The tile cache is now invalidated by a
   generation counter (no clearing: entries can change every few frames).
 
+
+## Savestates: 5 slots in the pause menu (2026-12-02)
+
+Designed with the user (RECORD/2026-12-01.mods.completed.md, final entry). A slot holds the
+machine state at a frame's end, the game's code suspended at its wait point. The C's call
+stack is not machine state, so a game says where it can be resumed: `nmd_game.resume`
+(`nmd_resume`, cart.h) fills the routine that goes on from that wait (in the original, the
+instruction after it; it must be in the game's routine table), the registers it starts
+with, and `then` / `then_a7`, where the game goes on when that routine returns (its
+caller's code, e.g. the main game loop); or returns a message for the player ("only while
+playing a level"). `nmd_savestate_save` / `nmd_savestate_load` (between frames): a load
+applies the state and the game's coroutine starts again at the resume point when the next
+frame runs (before the first frame: the game starts there instead of at reset).
+
+- What a load does not keep: the Z80 program restarts at 0000 (as with any state applied),
+  the YM2612's envelopes and held keys (rebuilt from its registers): a note held across
+  the save is cut, the next ones play. Pictures after a load are the run's own (Sonic 1:
+  2000 frames identical, natively and hybrid; only the DAC's last value differs).
+- Hybrid play: the resume routine must be C, and the game's wait point too (no original
+  code suspended under it on the oracle CPU).
+- Desktop host: "Savestates" first in the menu, Save state / Load state on slot 1-5 (Left /
+  Right; the value shows when the slot was saved, or "empty"), Enter acts; a load returns
+  to the game; the outcome (or a refusal) is shown under the menu. F5 / F9 save to / load
+  from the current slot while playing (a message on the picture for 2 s). Files next to
+  the ROM: `ROM-without-extension.N.nmsv`.
+- Tests: test_savestate (hello: save, run, load, run: the same state and picture; a fresh
+  machine loading before its first frame; refusals), hello_savestate_* through the hybrid
+  runner. Sonic 1: check.sh's savestate section.
+
+## Another game's Sonic: Sonic 1 Definitive's sprites (client mod, 2026-12-02)
+
+Asked by the user, in the Sonic 1 client (`sonic_sprites.c`): Sonic drawn with the sprites
+of the hack Sonic 1 Definitive (SHC 2021), read at run time from the player's own image
+(`--mod sonic-sprites=FILE`), never shipped. Sonic 1's logic stays: its animations choose
+its 88 frames, each drawn as the hack's frame of the same pose (a table from the two
+games' animation scripts). Engine-wise nothing new: the client swaps the tiles it copies
+into Sonic's buffer and the pieces BuildSprites reads (from its own data, off the bus),
+and optionally Sonic's palette. A general pattern for "another game's character": art
+and mappings read from a file the player owns, mapped onto the original frame numbers.
+
+A second source (2026-12-02): "(Kinda) Toei Sonic Sprites (V.2)" by **Welber13 (Dashboy)**,
+a sprite sheet (free to use, with credit). The client's `sprite_sheet_pack.py` turns the
+player's PNG into Sonic 1's tiles and mappings for its 88 frames (the slope and wall sets
+turned RotSprite-like from the upright ones; frames with no counterpart keep Sonic 1's);
+the option's value "TOEI style (sprites by Welber13)" shows them. `make up` fetches both
+images (release assets of nativemd-internal), never part of either repository.

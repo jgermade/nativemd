@@ -26,6 +26,10 @@ void oracle_set_stack(uint32_t lo, uint32_t hi);        /* inclusive */
 uint32_t oracle_min_sp(void);
 void oracle_reset_min_sp(void);
 void oracle_set_idle(uint32_t lo, uint32_t hi);         /* [lo, hi)  */
+/* A loop where main code waits for something inside the frame ([lo, hi)): its repeated
+ * reads collapsed in traces; in hybrid runs each pass after the first yields a display
+ * line to the engine (wait_line, machine.h). */
+void oracle_set_line_wait(uint32_t lo, uint32_t hi);
 
 /* Symbols ("ADDRESS NAME" lines). resolve() accepts a name or a hex address;
  * *next receives the next symbol's address when there is one. */

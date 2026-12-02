@@ -9,7 +9,9 @@
  *
  * Lookups go through a cache of the 2048 VRAM tiles: each slot remembers the pattern it was
  * resolved for and is re-resolved when VRAM holds another one (a 32-byte comparison, so no
- * VRAM write path needs to know about packs).
+ * VRAM write path needs to know about packs). Only a new entry makes every slot resolve
+ * again: an entry's content changed in place (an animation's next image) keeps its key, so
+ * the slots that point at it stay right.
  */
 #include <stdlib.h>
 #include <string.h>
@@ -67,6 +69,7 @@ static pack_entry *add(const uint8_t pattern[32], int palette)
         cap = n;
     }
     pack_entry *e = &entries[count++];
+    invalidate();                                       /* a new key (and maybe moved entries) */
     memset(e, 0, sizeof *e);
     memcpy(e->pattern, pattern, 32);
     e->palette = palette;
@@ -79,29 +82,25 @@ void nmd_pack_alpha(const uint8_t pattern[32], int palette, uint8_t alpha)
 {
     pack_entry *e = add(pattern, palette);
     memset(e->alpha, alpha, sizeof e->alpha);
-    invalidate();
 }
 
 void nmd_pack_hblend(const uint8_t pattern[32], int palette, unsigned layers)
 {
     pack_entry *e = add(pattern, palette);
     e->hblend = (uint8_t)(layers & NMD_PACK_ALL);
-    invalidate();
 }
 
 void nmd_pack_alphas(const uint8_t pattern[32], int palette, const uint8_t alpha[16])
 {
     pack_entry *e = add(pattern, palette);
     memcpy(e->alpha, alpha, sizeof e->alpha);
-    invalidate();
 }
 
 void nmd_pack_image(const uint8_t pattern[32], int palette, const uint32_t argb[64])
 {
     pack_entry *e = add(pattern, palette);
-    e->has_image = true;
-    memcpy(e->image, argb, sizeof e->image);
-    invalidate();
+    e->has_image = argb != NULL;                        /* NULL: the entry's image dropped */
+    if (argb) memcpy(e->image, argb, sizeof e->image);
 }
 
 void nmd_pack_clear(void)
@@ -109,13 +108,18 @@ void nmd_pack_clear(void)
     free(entries);
     entries = NULL;
     count = cap = 0;
-    invalidate();
+    invalidate();                                       /* every slot's entry gone */
 }
 
 /* The best entry for a pattern drawn with a palette line and a flip: the exact line over
  * any line, then the exact flip over any flip. */
 static const pack_entry *find(const uint8_t *pattern, int palette, int flip)
 {
+    /* A blank tile (every pixel index 0) is shared by everything (the planes' empty cells,
+     * sprites' gaps): never overridden, else an entry for an art's blank tile would take
+     * every empty cell on screen through the pack's slow path. */
+    static const uint8_t blank[32];
+    if (!memcmp(pattern, blank, 32)) return NULL;
     const pack_entry *best = NULL;
     int best_score = 0;
     for (size_t i = 0; i < count; i++) {
@@ -179,7 +183,6 @@ void nmd_pack_pattern(const uint8_t pattern[32], int palette, const uint8_t repl
     e->has_pattern = true;
     e->variants = 1;
     memcpy(e->repl[0], replacement, 32);
-    invalidate();
 }
 
 void nmd_pack_pattern_variants(const uint8_t pattern[32], int palette, int n, const uint8_t replacements[][32])
@@ -190,7 +193,6 @@ void nmd_pack_pattern_variants(const uint8_t pattern[32], int palette, int n, co
     e->has_pattern = true;
     e->variants = (uint8_t)n;
     for (int i = 0; i < n; i++) memcpy(e->repl[i], replacements[i], 32);
-    invalidate();
 }
 
 void nmd_pack_column_signal(const uint8_t pattern[32], int palette, const uint8_t signal[8][32])
@@ -199,14 +201,12 @@ void nmd_pack_column_signal(const uint8_t pattern[32], int palette, const uint8_
     e->has_signal = signal != NULL;
     e->signal_mask = 0xFFFF;
     if (signal) memcpy(e->signal, signal, sizeof e->signal);
-    invalidate();
 }
 
 void nmd_pack_column_signal_mask(const uint8_t pattern[32], int palette, uint16_t mask)
 {
     pack_entry *e = add(pattern, palette);
     e->signal_mask = mask;
-    invalidate();
 }
 
 void nmd_pack_column_offsets(int plane, const uint8_t offsets[512])
@@ -225,7 +225,6 @@ void nmd_pack_streaks(const uint8_t pattern[32], int palette, uint32_t head_argb
     e->has_streaks = head_argb || tail_argb;
     e->streak_head = head_argb;
     e->streak_tail = tail_argb;
-    invalidate();
 }
 
 void nmd_pack_streak_state(int plane, int per_column, const uint16_t *head, const uint8_t *length)
@@ -270,7 +269,6 @@ void nmd_pack_variants_by_column(const uint8_t pattern[32], int palette, bool on
 {
     pack_entry *e = add(pattern, palette);
     e->by_column = on;
-    invalidate();
 }
 unsigned pack_entry_hblend(const pack_entry *e) { return e->hblend; }
 

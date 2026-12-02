@@ -7,6 +7,12 @@
  * VSync: with the display's refresh within 1.5 % of the game's rate, presenting with
  * VSync paces the game (no tearing, no drift beyond that 1.5 %); at other refresh rates
  * (144 Hz, 50 Hz...) VSync only avoids tearing and the clock keeps the game's own rate.
+ * A display at a multiple of the game's rate (120, 180, 240 Hz: within 1.5 % of 2-4 times
+ * it) is paced the same way, each frame presented on that many refreshes (vsync_every):
+ * the clock against a 120 Hz VSync would make a frame wait a refresh more now and then.
+ * A present that returns without waiting (macOS does not wait for a window that is hidden,
+ * occluded or on another desktop) would let the game run as fast as it can: a frame that
+ * comes well before the refresh period is held by the clock instead.
  * The frame rate reached and the most the machine could run (the engine's time per frame,
  * waits excluded) show in the title; with Caps Lock on, a HUD drawn at the window's
  * resolution (Inter, antialiased: hud_text.c) shows them with the region and
@@ -19,8 +25,10 @@
  * Sound: the engine's samples (48 kHz stereo) go to an SDL audio queue (the device's own
  * buffer: 256 samples, ~5 ms). The engine makes a frame's sound at once (16.7 ms), so the
  * queue must hold that and a margin: it aims at 20 ms to start with (NMD_AUDIO_MS in the
- * environment sets another start) and at 5 ms more each time it runs dry (up to 60): each
- * machine settles at the lowest depth it keeps without gaps. The video pacing and the
+ * environment sets another start) and at 5 ms more each time it runs dry (up to 60), and
+ * 5 ms less after 15 s without a gap (down to the start): each machine settles at the
+ * lowest depth it keeps without gaps, and a burst of gaps (a hitch, the window moved to
+ * another desktop) does not keep the latency up for good. The video pacing and the
  * sound card's clock differ slightly, so each frame's samples are stretched or squeezed by
  * up to 0.5 % (linear) toward that depth, which no one hears; a queue that ran dry is
  * refilled with that much silence, and one far too deep (after a hitch) skips a frame's
@@ -32,19 +40,28 @@
  *
  * The menu (Esc, or a controller's Back): the game holds while it is open, the picture
  * dimmed behind it. Graphics (window size, fullscreen, VSync, frame delay, early display,
- * the statistics panel, and the game's options in section "Graphics", e.g. widescreen) and
+ * smoothing (nmd_set_smoothing), the statistics panel (off, compact: one line, full), and the game's options in section "Graphics", e.g. widescreen) and
  * the game's other options under their sections (nmd_game.options: its mods), changed at once
  * (an option's note says when one waits, e.g. for the next level); Quit. Up / Down choose,
  * Left / Right change; Enter / A on an option shows it alone in a bar at the bottom (the
  * picture uncovered, redrawn after each change: nmd_render_again), where Up / Down step
- * through the options and Enter goes back to the whole menu; Esc / B / Back return to the
+ * through the options and Enter goes back to the whole menu, as does stepping past the
+ * first or the last option (the whole menu then on the item reached); Esc / B / Back return to the
  * game. It opens again as it was left (the item, the bar or the whole menu). Buttons held when it closes
  * reach the game only once released (Enter would otherwise press Start).
+ *
+ * Savestates (when the player gave where: nmd_sdl_set_savestates), first in the menu: Save
+ * state and Load state, each on slot 1-5 (Left / Right, the slot shared; the value shows the
+ * slot and when it was saved, or "empty"), Enter saving or loading (nmd_savestate_*). A load
+ * returns to the game; a refusal ("only in a level") is shown under the menu. F5 / F9 save
+ * to / load from the current slot while playing, with a message on the picture for 2 s.
  */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <time.h>
 
 #include <SDL.h>
 
@@ -56,11 +73,13 @@ struct nmd_sdl {
     SDL_Renderer       *renderer;
     SDL_Texture        *texture;
     SDL_GameController *pad;
-    int                 tex_w, tex_h;
+    int                 tex_w, tex_h;    /* the picture at the console's size (logical) */
+    int                 tx_w, tx_h;      /* the texture's (the picture as given: x a smoothing scale) */
     double              frame_s;     /* seconds per frame */
     uint64_t            next;        /* performance counter of the next frame */
     bool                quit, paused, fullscreen;
     bool                vsync, vsync_paces, fast_forward;
+    int                 vsync_every;         /* refreshes per frame when VSync paces (1-4) */
     int                 display_hz;
     char                region[8];
     char                title[96];
@@ -81,6 +100,8 @@ struct nmd_sdl {
     unsigned            audio_dry, audio_dropped;
     double              audio_ms, audio_min_ms, audio_min_shown;   /* queue depth */
     double              audio_target_s;  /* depth aimed at: starts low, +5 ms at each gap */
+    double              audio_base_s;    /* the starting depth (the lowest aimed at) */
+    uint64_t            audio_calm_t;    /* the last gap or step down (performance counter) */
     unsigned            audio_device_samples;
     /* Frame delay (VSync pacing): wait after each refresh, then sample the pad and compute. */
     bool                fd_on;
@@ -90,30 +111,93 @@ struct nmd_sdl {
     unsigned            fd_cost_i, fd_misses, fd_good;
     uint64_t            fd_vblank;           /* when the last present returned */
     uint64_t            fd_upload;           /* this frame's texture upload (counter ticks) */
+    uint64_t            present_ticks;       /* the last SDL_RenderPresent's time (counter ticks) */
+    bool                unwaited;            /* VSync pacing, but presents do not wait: the clock */
+    unsigned            unwaited_streak;     /* frames in a row well inside the period */
     /* The menu. */
-    bool                menu_open, hud_forced, suppress_pad;
+    bool                menu_open, suppress_pad;
+    int                 hud_mode;            /* the menu's Statistics: 0 off, 1 compact, 2 full */
     bool                menu_bar;            /* the selected option alone, at the bottom */
     bool                redraw;              /* an option changed: the picture drawn again */
     int                 menu_sel;
     const nmd_option   *options;             /* the game's (nmd_sdl_set_options) */
     int                 option_count;
+    /* Savestates: files save_base.N.nmsv (nmd_sdl_set_savestates; empty: none). */
+    char                save_base[1024];
+    int                 save_slot;           /* 1-5 */
+    char                save_msg[224];       /* the last save / load's outcome */
+    uint64_t            save_msg_until;      /* while playing: shown until (performance counter) */
 };
 
 #define AUDIO_RATE     48000
 #define AUDIO_DEPTH_S  0.02          /* queue depth aimed at, to start with (NMD_AUDIO_MS) */
 #define AUDIO_DEPTH_STEP_S 0.005     /* added at each gap (the queue ran dry) */
 #define AUDIO_DEPTH_MAX_S  0.06
+#define AUDIO_CALM_S   15.0          /* this long without a gap: the depth 5 ms lower */
 #define AUDIO_DEVICE_SAMPLES 256     /* the device's buffer (~5 ms at 48 kHz) */
 #define AUDIO_MAX_ADJ  0.005         /* most a frame's samples are stretched or squeezed */
 
 /* The HUD is on while Caps Lock is; V and F (VSync, frame delay) act only then. */
 static bool caps_on(void) { return (SDL_GetModState() & KMOD_CAPS) != 0; }
 static nmd_sdl *the_host;                              /* the menu's "statistics" switch */
-static bool hud_on(void) { return caps_on() || (the_host && the_host->hud_forced); }
+static bool hud_on(void) { return caps_on() || (the_host && the_host->hud_mode); }
 
 /* ---- The HUD (Caps Lock on): Inter text drawn at the window's resolution over the picture -- */
+/* The compact HUD (Statistics "compact"): one line at the top right, the frame rate, the
+ * most the machine could run, the audio queue's depth and its gaps. */
+static void draw_hud_compact(nmd_sdl *s)
+{
+    char seg[4][2][32];
+    int n = 0;
+#define SEG(label, ...) do { snprintf(seg[n][0], 32, "%s", label); snprintf(seg[n][1], 32, __VA_ARGS__); n++; } while (0)
+    SEG("FPS", "%.1f", s->fps);
+    if (s->capacity > 0) SEG("Max", "%.0f", s->capacity);
+    if (s->audio && !s->muted) {
+        SEG("Audio", "%.0f ms", s->audio_ms);
+        if (s->audio_dry + s->audio_dropped) SEG("Gaps", "%u", s->audio_dry + s->audio_dropped);
+    }
+#undef SEG
+    SDL_Renderer *r = s->renderer;
+    SDL_RenderSetLogicalSize(r, 0, 0);                  /* window pixels from here */
+    int ow, oh;
+    SDL_GetRendererOutputSize(r, &ow, &oh);
+    int px = oh / 48 > 11 ? oh / 48 : 11;
+    s->font = hud_font_get(r, s->font, px);
+    if (s->font) {
+        float pad = (float)px * 0.5f, gap = (float)px * 0.35f, sep = (float)px * 1.0f, lh = hud_line_height(s->font);
+        /* Each value as wide as its widest text, so the line keeps its size. */
+        static const char *const widest[] = { "000.0", "0000", "000 ms", "000" };
+        float w = 0, vw[4];
+        for (int i = 0; i < n; i++) {
+            vw[i] = hud_text_width(s->font, widest[i]);
+            float b = hud_text_width(s->font, seg[i][1]);
+            if (b > vw[i]) vw[i] = b;
+            w += hud_text_width(s->font, seg[i][0]) + gap + vw[i] + (i ? sep : 0);
+        }
+        SDL_FRect panel = { (float)ow - w - 3 * pad, pad, w + 2 * pad, lh + pad };
+        SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
+        SDL_SetRenderDrawColor(r, 10, 12, 20, 180);
+        SDL_RenderFillRectF(r, &panel);
+        float x = panel.x + pad, y = panel.y + pad * 0.5f;
+        for (int i = 0; i < n; i++) {
+            if (i) x += sep;
+            SDL_SetRenderDrawColor(r, 160, 170, 190, 255);                 /* label */
+            hud_text_draw(r, s->font, x, y, seg[i][0]);
+            x += hud_text_width(s->font, seg[i][0]) + gap;
+            if (i == 0) SDL_SetRenderDrawColor(r, 255, 230, 90, 255);     /* the frame rate */
+            else SDL_SetRenderDrawColor(r, 245, 245, 250, 255);
+            hud_text_draw(r, s->font, x, y, seg[i][1]);
+            x += vw[i];
+        }
+        SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE);
+    }
+    SDL_SetRenderDrawColor(r, 0, 0, 0, 255);
+    SDL_RenderSetLogicalSize(r, s->tex_w > 320 ? s->tex_w : 320, s->tex_h);
+}
+
 static void draw_hud(nmd_sdl *s)
 {
+    if (!caps_on() && s->hud_mode == 1) { draw_hud_compact(s); return; }   /* Caps Lock: always the full one */
     char rows[10][2][40];
     int n = 0;
     double rate = 1.0 / s->frame_s;
@@ -121,7 +205,8 @@ static void draw_hud(nmd_sdl *s)
     ROW("FPS", "%.1f / %.2f", s->fps, rate);
     if (s->capacity > 0) ROW("Max", "%.0f fps (%.1fx)", s->capacity, s->capacity / rate);
     ROW("Region", "%s, %s Hz", s->region, rate < 55 ? "50" : "60");
-    ROW("VSync", "%s", !s->vsync ? "off" : s->vsync_paces ? "on" : "on (clock paces)");
+    if (s->vsync_paces && s->vsync_every > 1) ROW("VSync", "on (1 frame / %d refreshes)", s->vsync_every);
+    else ROW("VSync", "%s", !s->vsync ? "off" : s->vsync_paces ? "on" : "on (clock paces)");
     ROW("Display", "%d Hz", s->display_hz);
     if (!s->vsync_paces) ROW("Delay", "%s", s->fd_on ? "on, idle (needs VSync pacing)" : "off");
     else if (s->fd_on) ROW("Delay", "%.1f ms, %u missed", s->fd_delay_ms, s->fd_misses);
@@ -229,10 +314,17 @@ static void update_vsync(nmd_sdl *s)
     SDL_DisplayMode m;
     int hz = SDL_GetCurrentDisplayMode(SDL_GetWindowDisplayIndex(s->window), &m) == 0 ? m.refresh_rate : 0;
     double rate = 1.0 / s->frame_s;
-    s->vsync_paces = s->vsync && hz > 0 && fabs(hz - rate) / rate < 0.015;
+    s->vsync_paces = false;
+    s->vsync_every = 1;
+    for (int k = 1; k <= 4 && s->vsync && hz > 0; k++)
+        if (fabs(hz - k * rate) / (k * rate) < 0.015) { s->vsync_paces = true; s->vsync_every = k; break; }
     s->display_hz = hz;
-    fprintf(stderr, "nativemd: vsync %s (display %d Hz, game %.2f Hz%s)\n", s->vsync ? "on" : "off", hz, rate,
+    s->unwaited = false;
+    s->unwaited_streak = 0;
+    fprintf(stderr, "nativemd: vsync %s (display %d Hz, game %.2f Hz%s", s->vsync ? "on" : "off", hz, rate,
             s->vsync_paces ? ": vsync paces the game" : s->vsync ? ": the clock paces the game" : "");
+    if (s->vsync_paces && s->vsync_every > 1) fprintf(stderr, ", each frame on %d refreshes", s->vsync_every);
+    fprintf(stderr, ")\n");
 }
 
 static void toggle_fullscreen(nmd_sdl *s)
@@ -252,7 +344,9 @@ static void open_first_pad(nmd_sdl *s)
 }
 
 /* ---- The menu ------------------------------------------------------------------------ */
-enum { M_CONTINUE, M_SCALE, M_FULLSCREEN, M_VSYNC, M_DELAY, M_EARLY, M_STATS, M_OPTION, M_QUIT, M_HEADER };
+enum { M_CONTINUE, M_SCALE, M_FULLSCREEN, M_VSYNC, M_DELAY, M_EARLY, M_STATS, M_OPTION, M_QUIT, M_HEADER,
+       M_SAVE, M_LOAD, M_SMOOTH };
+#define SAVE_SLOTS 5
 typedef struct { int kind, option; const char *text; } menu_item;
 
 static const char *option_section(const nmd_option *o) { return o->section ? o->section : "Game"; }
@@ -263,9 +357,14 @@ static int menu_items(const nmd_sdl *s, menu_item *it)
 {
     int n = 0;
     it[n++] = (menu_item){ M_CONTINUE, -1, NULL };
+    if (s->save_base[0]) {
+        it[n++] = (menu_item){ M_HEADER, -1, "Savestates" };
+        it[n++] = (menu_item){ M_SAVE, -1, NULL };
+        it[n++] = (menu_item){ M_LOAD, -1, NULL };
+    }
     it[n++] = (menu_item){ M_HEADER, -1, "Graphics" };
-    static const int video[] = { M_SCALE, M_FULLSCREEN, M_VSYNC, M_DELAY, M_EARLY, M_STATS };
-    for (int i = 0; i < 6; i++) it[n++] = (menu_item){ video[i], -1, NULL };
+    static const int video[] = { M_SCALE, M_FULLSCREEN, M_VSYNC, M_DELAY, M_EARLY, M_SMOOTH, M_STATS };
+    for (int i = 0; i < 7; i++) it[n++] = (menu_item){ video[i], -1, NULL };
     for (int i = 0; i < s->option_count; i++)
         if (!strcmp(option_section(&s->options[i]), "Graphics")) it[n++] = (menu_item){ M_OPTION, i, NULL };
     for (int i = 0; i < s->option_count; i++) {
@@ -299,6 +398,55 @@ static void set_window_scale(nmd_sdl *s, int k)
 
 static const char *const off_on[] = { "off", "on" };
 
+/* ---- Savestates ------------------------------------------------------------------------ */
+
+static void slot_path(const nmd_sdl *s, int slot, char *path, size_t size)
+{
+    snprintf(path, size, "%s.%d.nmsv", s->save_base, slot);
+}
+
+/* "slot N  14:31" (saved today), "slot N  12-01 14:31", or "slot N  empty". */
+static void slot_text(const nmd_sdl *s, char *out, size_t size)
+{
+    char path[1100];
+    slot_path(s, s->save_slot, path, sizeof path);
+    struct stat st;
+    if (stat(path, &st) != 0) { snprintf(out, size, "slot %d  empty", s->save_slot); return; }
+    time_t now = time(NULL), t = st.st_mtime;
+    struct tm a = *localtime(&now), b = *localtime(&t);
+    char when[32];
+    strftime(when, sizeof when, a.tm_yday == b.tm_yday && a.tm_year == b.tm_year ? "%H:%M" : "%m-%d %H:%M", &b);
+    snprintf(out, size, "slot %d  %s", s->save_slot, when);
+}
+
+static void say(nmd_sdl *s, const char *msg)
+{
+    snprintf(s->save_msg, sizeof s->save_msg, "%s", msg);
+    s->save_msg_until = SDL_GetPerformanceCounter() + 2 * SDL_GetPerformanceFrequency();
+}
+
+/* Between frames (the menu, F5 / F9): true if it worked. */
+static bool savestate(nmd_sdl *s, bool load)
+{
+    char path[1100], msg[160], text[200];
+    slot_path(s, s->save_slot, path, sizeof path);
+    struct stat st;
+    if (load && stat(path, &st) != 0) {
+        snprintf(text, sizeof text, "Slot %d is empty", s->save_slot);
+        say(s, text);
+        return false;
+    }
+    bool ok = load ? nmd_savestate_load(path, msg, sizeof msg) : nmd_savestate_save(path, msg, sizeof msg);
+    if (ok) snprintf(text, sizeof text, "%s slot %d", load ? "Loaded" : "Saved to", s->save_slot);
+    else snprintf(text, sizeof text, "Cannot %s: %s", load ? "load" : "save", msg);
+    say(s, text);
+    if (ok && load) {
+        s->redraw = true;                               /* paused (P): the loaded picture */
+        if (s->audio) SDL_ClearQueuedAudio(s->audio);
+    }
+    return ok;
+}
+
 /* An item's label and value text; returns the value count (0: an action). */
 static int menu_text(const nmd_sdl *s, menu_item m, const char **label, char *value, size_t vsize)
 {
@@ -306,6 +454,8 @@ static int menu_text(const nmd_sdl *s, menu_item m, const char **label, char *va
     case M_HEADER:     *label = m.text; value[0] = 0; return 0;
     case M_CONTINUE:   *label = "Continue"; value[0] = 0; return 0;
     case M_QUIT:       *label = "Quit"; value[0] = 0; return 0;
+    case M_SAVE:       *label = "Save state"; slot_text(s, value, vsize); return SAVE_SLOTS;
+    case M_LOAD:       *label = "Load state"; slot_text(s, value, vsize); return SAVE_SLOTS;
     case M_SCALE:      *label = "Window size";
         if (s->fullscreen) snprintf(value, vsize, "fullscreen");
         else snprintf(value, vsize, "%dx", window_scale(s));
@@ -316,7 +466,18 @@ static int menu_text(const nmd_sdl *s, menu_item m, const char **label, char *va
         snprintf(value, vsize, "%s", !s->fd_on ? "off" : s->vsync_paces ? "on" : "on (idle: needs VSync pacing)");
         return 2;
     case M_EARLY:      *label = "Early display"; snprintf(value, vsize, "%s", off_on[nmd_get_early_display()]); return 2;
-    case M_STATS:      *label = "Statistics";  snprintf(value, vsize, "%s", off_on[s->hud_forced]); return 2;
+    case M_STATS: {
+        static const char *const names[] = { "off", "compact", "full" };
+        *label = "Statistics";
+        snprintf(value, vsize, "%s", names[s->hud_mode]);
+        return 3;
+    }
+    case M_SMOOTH: {
+        static const char *const names[] = { "off", "soft edges", "smooth 2x", "smooth 3x", "smooth 4x" };
+        *label = "Smoothing";
+        snprintf(value, vsize, "%s", names[nmd_get_smoothing()]);
+        return 5;
+    }
     default: {
         const nmd_option *o = &s->options[m.option];
         int v = o->get ? o->get() : 0, count = o->count > 0 ? o->count : 2;
@@ -344,7 +505,12 @@ static void menu_change(nmd_sdl *s, menu_item m, int dir)
     case M_VSYNC:      s->vsync = !s->vsync; update_vsync(s); break;
     case M_DELAY:      s->fd_on = !s->fd_on; break;
     case M_EARLY:      nmd_set_early_display(!nmd_get_early_display()); break;
-    case M_STATS:      s->hud_forced = !s->hud_forced; break;
+    case M_STATS:      s->hud_mode = ((s->hud_mode + dir) % 3 + 3) % 3; break;
+    case M_SMOOTH:     nmd_set_smoothing(((nmd_get_smoothing() + dir) % 5 + 5) % 5); break;
+    case M_SAVE: case M_LOAD:
+        s->save_slot = (s->save_slot - 1 + dir + SAVE_SLOTS) % SAVE_SLOTS + 1;
+        s->save_msg[0] = 0;
+        return;
     default: {
         const nmd_option *o = &s->options[m.option];
         int count = o->count > 0 ? o->count : 2, v = o->get ? o->get() : 0;
@@ -362,18 +528,30 @@ static void menu_key(nmd_sdl *s, int key)   /* 'u' 'd' 'l' 'r' 'e' (enter) 'b' (
     if (s->menu_sel >= n) s->menu_sel = n - 1;
     int k = it[s->menu_sel].kind;
     bool action = k == M_CONTINUE || k == M_QUIT || k == M_HEADER;
+    if (key != 'e') s->save_msg[0] = 0;                 /* a message lasts until the next key */
     switch (key) {
     case 'u': case 'd': {
+        if (s->menu_bar) {                              /* the bar: settings only, no wrap */
+            int i = s->menu_sel, step = key == 'u' ? -1 : 1;
+            do i += step; while (i >= 0 && i < n && it[i].kind == M_HEADER);
+            if (i < 0 || i >= n || it[i].kind == M_CONTINUE || it[i].kind == M_QUIT ||
+                it[i].kind == M_SAVE || it[i].kind == M_LOAD) {
+                s->menu_bar = false;                    /* past the first or last: the whole menu */
+                if (i >= 0 && i < n) s->menu_sel = i;   /* on the item reached (Save, Quit...) */
+            } else s->menu_sel = i;
+            break;
+        }
         int step = key == 'u' ? n - 1 : 1;
-        do s->menu_sel = (s->menu_sel + step) % n;      /* the bar: settings only */
-        while (it[s->menu_sel].kind == M_HEADER ||
-               (s->menu_bar && (it[s->menu_sel].kind == M_CONTINUE || it[s->menu_sel].kind == M_QUIT)));
+        do s->menu_sel = (s->menu_sel + step) % n;
+        while (it[s->menu_sel].kind == M_HEADER);
         break;
     }
     case 'l': if (!action) menu_change(s, it[s->menu_sel], -1); break;
     case 'r': if (!action) menu_change(s, it[s->menu_sel], +1); break;
     case 'e':
-        if (action) menu_change(s, it[s->menu_sel], +1);   /* Continue, Quit */
+        if (k == M_SAVE) savestate(s, false);
+        else if (k == M_LOAD) { if (savestate(s, true)) s->menu_open = false; }   /* back to the game */
+        else if (action) menu_change(s, it[s->menu_sel], +1);   /* Continue, Quit */
         else s->menu_bar = !s->menu_bar;                    /* the option alone / the whole menu */
         break;
     case 'b': s->menu_open = false; break;
@@ -420,6 +598,30 @@ static void draw_menu_bar(nmd_sdl *s, int ow, int oh)
     SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE);
 }
 
+/* A savestate's outcome while playing (F5 / F9): a line at the bottom left. */
+static void draw_toast(nmd_sdl *s)
+{
+    SDL_Renderer *r = s->renderer;
+    SDL_RenderSetLogicalSize(r, 0, 0);
+    int ow, oh;
+    SDL_GetRendererOutputSize(r, &ow, &oh);
+    int px = oh / 30 > 12 ? oh / 30 : 12;
+    s->font = hud_font_get(r, s->font, px);
+    if (s->font) {
+        float lh = hud_line_height(s->font), pad = (float)px * 0.6f;
+        float w = hud_text_width(s->font, s->save_msg) + 2 * pad;
+        SDL_FRect box = { pad, (float)oh - lh - 3 * pad, w, lh + 2 * pad };
+        SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
+        SDL_SetRenderDrawColor(r, 14, 16, 26, 220);
+        SDL_RenderFillRectF(r, &box);
+        SDL_SetRenderDrawColor(r, 255, 230, 90, 255);
+        hud_text_draw(r, s->font, box.x + pad, box.y + pad, s->save_msg);
+        SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE);
+    }
+    SDL_SetRenderDrawColor(r, 0, 0, 0, 255);
+    SDL_RenderSetLogicalSize(r, s->tex_w > 320 ? s->tex_w : 320, s->tex_h);
+}
+
 static void draw_menu(nmd_sdl *s)
 {
     SDL_Renderer *r = s->renderer;
@@ -455,10 +657,11 @@ static void draw_menu(nmd_sdl *s)
         for (int i = 0; i < s->option_count; i++)
             if (s->options[i].note && hud_text_width(s->font, s->options[i].note) > nw)
                 nw = hud_text_width(s->font, s->options[i].note);
+        if (s->save_msg[0] && hud_text_width(s->font, s->save_msg) > nw) nw = hud_text_width(s->font, s->save_msg);
         /* title 1.2, the items (a header 0.2 more), the gap before Quit 0.3, the note's line 1.4 */
         int headers = 0;
         for (int i = 0; i < n; i++) headers += it[i].kind == M_HEADER;
-        float h = (1.2f + (float)n + (float)headers * 0.2f + 0.3f + (s->option_count ? 1.4f : 0)) * lh + 2 * pad;
+        float h = (1.2f + (float)n + (float)headers * 0.2f + 0.3f + (s->option_count || s->save_base[0] ? 1.4f : 0)) * lh + 2 * pad;
         if (w < nw + 2 * pad) w = nw + 2 * pad;
         if (w < (float)ow * 0.4f) w = (float)ow * 0.4f;
         SDL_FRect panel = { ((float)ow - w) / 2, ((float)oh - h) / 2, w, h };
@@ -496,8 +699,10 @@ static void draw_menu(nmd_sdl *s)
             }
             y += lh;
         }
+        if (s->save_msg[0]) note = s->save_msg;          /* a save / load's outcome */
         if (note) {                                     /* the selected option's note, below Quit */
             SDL_SetRenderDrawColor(r, 160, 170, 190, 255);
+            if (note == s->save_msg) SDL_SetRenderDrawColor(r, 255, 230, 90, 255);
             float tw = hud_text_width(s->font, note);
             hud_text_draw(r, s->font, panel.x + (panel.w - tw) / 2, y + lh * 0.4f, note);
         }
@@ -536,6 +741,8 @@ static void handle_events(nmd_sdl *s)
                      (e.key.keysym.mod & (KMOD_ALT | KMOD_GUI)))
                 toggle_fullscreen(s);                   /* Alt+Enter (Cmd+Enter on macOS) */
             else if (e.key.keysym.sym == SDLK_p) s->paused = !s->paused;
+            else if ((e.key.keysym.sym == SDLK_F5 || e.key.keysym.sym == SDLK_F9) && s->save_base[0])
+                savestate(s, e.key.keysym.sym == SDLK_F9);  /* the current slot */
             else if (e.key.keysym.sym == SDLK_f && hud_on()) s->fd_on = !s->fd_on;   /* frame delay */
             else if (e.key.keysym.sym == SDLK_m) {
                 s->muted = !s->muted;
@@ -587,28 +794,40 @@ static void draw(nmd_sdl *s, const uint32_t *argb, int width, int height)
 {
     unsigned fit = fit_width(s);
     nmd_set_fit_width(fit);
-    if (width != s->tex_w || height != s->tex_h) {
+    /* width x height: the picture as given (a smoothing scale k makes it k times the
+     * console's); tex_w x tex_h: the console's size (the logical size, the menu's). */
+    int k = (int)nmd_get_render_scale();
+    if (k < 1) k = 1;
+    int w1 = width / k, h1 = height / k;
+    if (width != s->tx_w || height != s->tx_h) {
         if (s->texture) SDL_DestroyTexture(s->texture);
         s->texture = SDL_CreateTexture(s->renderer, SDL_PIXELFORMAT_ARGB8888,
                                        SDL_TEXTUREACCESS_STREAMING, width, height);
-        int k = s->tex_w ? window_scale(s) : 0;          /* a new width (widescreen): the same scale */
-        bool wider = s->tex_w && (width > 320 ? width : 320) != (s->tex_w > 320 ? s->tex_w : 320) &&
-                     (unsigned)(width > 320 ? width : 320) != fit;   /* not when it follows the window */
-        s->tex_w = width;
-        s->tex_h = height;
-        if (wider && k) set_window_scale(s, k);
-        SDL_RenderSetLogicalSize(s->renderer, width > 320 ? width : 320, height);   /* H32 stretched to 320 */
+        s->tx_w = width;
+        s->tx_h = height;
+    }
+    if (w1 != s->tex_w || h1 != s->tex_h) {
+        int ks = s->tex_w ? window_scale(s) : 0;         /* a new width (widescreen): the same scale */
+        bool wider = s->tex_w && (w1 > 320 ? w1 : 320) != (s->tex_w > 320 ? s->tex_w : 320) &&
+                     (unsigned)(w1 > 320 ? w1 : 320) != fit;   /* not when it follows the window */
+        s->tex_w = w1;
+        s->tex_h = h1;
+        if (wider && ks) set_window_scale(s, ks);
+        SDL_RenderSetLogicalSize(s->renderer, w1 > 320 ? w1 : 320, h1);   /* H32 stretched to 320 */
     }
     uint64_t t0 = SDL_GetPerformanceCounter();
-    SDL_UpdateTexture(s->texture, NULL, argb, NMD_FB_STRIDE * (int)sizeof *argb);
+    SDL_UpdateTexture(s->texture, NULL, argb, (int)(nmd_framebuffer_stride() * sizeof *argb));
     SDL_RenderClear(s->renderer);
-    int lw = width > 320 ? width : 320;
-    SDL_Rect src = { 0, 0, width, height }, dst = { 0, 0, lw, height };
+    int lw = w1 > 320 ? w1 : 320;
+    SDL_Rect src = { 0, 0, width, height }, dst = { 0, 0, lw, h1 };
     SDL_RenderCopy(s->renderer, s->texture, &src, &dst);
     if (hud_on()) draw_hud(s);                          /* Caps Lock on: the HUD */
     if (s->menu_open) draw_menu(s);
+    else if (s->save_msg[0] && SDL_GetPerformanceCounter() < s->save_msg_until) draw_toast(s);
     s->fd_upload = SDL_GetPerformanceCounter() - t0;
+    uint64_t tp = SDL_GetPerformanceCounter();
     SDL_RenderPresent(s->renderer);
+    s->present_ticks = SDL_GetPerformanceCounter() - tp;   /* how long it waited (VSync) */
 }
 
 static void pace(nmd_sdl *s, const uint32_t *argb, int width, int height);
@@ -643,7 +862,8 @@ static void frame_delay(nmd_sdl *s, uint64_t now)
     double period_ms = s->display_hz > 0 ? 1000.0 / s->display_hz : s->frame_s * 1000.0;
     if (s->fd_vblank) {
         double since = (double)(now - s->fd_vblank) * 1000.0 / (double)freq;
-        if (since > period_ms * 1.5) {                  /* missed a refresh */
+        /* since the last frame's last present: vsync_every refreshes when none is missed */
+        if (since > period_ms * (s->vsync_every - 1 + 1.5)) {   /* missed a refresh */
             s->fd_misses++;
             s->fd_good = 0;
             if (s->fd_margin_ms < period_ms - 2) s->fd_margin_ms += 1.0;
@@ -695,6 +915,26 @@ static void pace(nmd_sdl *s, const uint32_t *argb, int width, int height)
     }
     if (ff) { s->next = now; return; }
     if (s->vsync_paces) {                               /* SDL_RenderPresent waited for it */
+        /* Unless it does not (macOS: the window hidden, occluded, on another desktop):
+         * three frames in a row well inside the refresh period, and the clock holds each
+         * frame to the period until a present waits again. */
+        double period = s->display_hz > 0 ? 1.0 / s->display_hz : s->frame_s;   /* a refresh */
+        bool fast = s->fd_vblank && now - s->fd_vblank < (uint64_t)(period * 0.85 * (double)freq);
+        s->unwaited_streak = fast ? s->unwaited_streak + 1 : 0;
+        if (s->unwaited && s->present_ticks > (uint64_t)(period * 0.25 * (double)freq)) s->unwaited = false;
+        else if (s->unwaited_streak >= 3) s->unwaited = true;
+        if (s->unwaited) {
+            uint64_t until = s->fd_vblank + (uint64_t)(s->frame_s * (double)freq);
+            while ((now = SDL_GetPerformanceCounter()) < until) {
+                uint64_t left_ms = (until - now) * 1000 / freq;
+                if (left_ms > 2) SDL_Delay((uint32_t)(left_ms - 1));
+            }
+            s->fd_vblank = now;
+            s->next = 0;
+            return;
+        }
+        for (int i = 1; i < s->vsync_every; i++) draw(s, argb, width, height);   /* the same frame again */
+        if (s->vsync_every > 1) now = SDL_GetPerformanceCounter();
         s->next = 0;
         frame_delay(s, now);
         return;
@@ -722,9 +962,19 @@ static void push_audio(void *user, const int16_t *in, size_t frames)
         s->audio_dropped++;
         return;
     }
+    uint64_t now = SDL_GetPerformanceCounter(), freq = SDL_GetPerformanceFrequency();
+    if (!s->audio_live || !s->audio_calm_t) s->audio_calm_t = now;
+    else if (now - s->audio_calm_t > (uint64_t)(AUDIO_CALM_S * (double)freq) &&
+             s->audio_target_s > s->audio_base_s + 1e-9) {   /* calm for a while: back down */
+        s->audio_target_s -= AUDIO_DEPTH_STEP_S;
+        if (s->audio_target_s < s->audio_base_s) s->audio_target_s = s->audio_base_s;
+        depth = s->audio_rate * s->audio_target_s;
+        s->audio_calm_t = now;
+    }
     if (queued == 0) {                                  /* ran dry (or starting): that much silence */
         if (s->audio_live) {
             s->audio_dry++;
+            s->audio_calm_t = now;
             if (s->audio_target_s + AUDIO_DEPTH_STEP_S <= AUDIO_DEPTH_MAX_S + 1e-9) {
                 s->audio_target_s += AUDIO_DEPTH_STEP_S;            /* this machine needs more */
                 depth = s->audio_rate * s->audio_target_s;
@@ -777,6 +1027,7 @@ static void open_audio(nmd_sdl *s)
     s->audio_target_s = AUDIO_DEPTH_S;
     const char *ms = getenv("NMD_AUDIO_MS");                /* a starting depth of one's own */
     if (ms && atoi(ms) >= 5 && atoi(ms) <= 200) s->audio_target_s = atoi(ms) / 1000.0;
+    s->audio_base_s = s->audio_target_s;
     SDL_PauseAudioDevice(s->audio, 0);
 }
 
@@ -879,6 +1130,46 @@ nmd_sdl *nmd_sdl_open(const char *title, const char *region, int scale, bool ful
     return s;
 }
 
+/* The host's settings kept between runs (play's options file). */
+static const char *const setting_keys[] = { "scale", "fullscreen", "vsync", "frame-delay", "statistics", "slot",
+                                            "smoothing" };
+
+const char *nmd_sdl_setting_key(int i)
+{
+    return i >= 0 && i < (int)(sizeof setting_keys / sizeof *setting_keys) ? setting_keys[i] : NULL;
+}
+
+bool nmd_sdl_get_setting(nmd_sdl *s, const char *key, char *value, size_t size)
+{
+    int v;
+    if      (!strcmp(key, "scale"))       v = window_scale(s);
+    else if (!strcmp(key, "fullscreen"))  v = s->fullscreen;
+    else if (!strcmp(key, "vsync"))       v = s->vsync;
+    else if (!strcmp(key, "frame-delay")) v = s->fd_on;
+    else if (!strcmp(key, "statistics"))  v = s->hud_mode == 2 ? 1 : s->hud_mode == 1 ? 2 : 0;   /* saved: 1 full (as before), 2 compact */
+    else if (!strcmp(key, "slot"))        v = s->save_slot ? s->save_slot : 1;
+    else if (!strcmp(key, "smoothing"))   v = nmd_get_smoothing();
+    else return false;
+    snprintf(value, size, "%d", v);
+    return true;
+}
+
+bool nmd_sdl_apply_setting(nmd_sdl *s, const char *key, const char *value)
+{
+    char *end;
+    long v = strtol(value, &end, 10);
+    if (*end || end == value) return false;
+    if      (!strcmp(key, "scale"))       { if (v < 1 || v > 8) return false; if (v != window_scale(s)) set_window_scale(s, (int)v); }
+    else if (!strcmp(key, "fullscreen"))  { if ((v != 0) != s->fullscreen) toggle_fullscreen(s); }
+    else if (!strcmp(key, "vsync"))       { s->vsync = v != 0; update_vsync(s); }
+    else if (!strcmp(key, "frame-delay")) s->fd_on = v != 0;
+    else if (!strcmp(key, "statistics"))  s->hud_mode = v == 1 ? 2 : v == 2 ? 1 : 0;
+    else if (!strcmp(key, "slot"))        { if (v < 1 || v > SAVE_SLOTS) return false; s->save_slot = (int)v; }
+    else if (!strcmp(key, "smoothing"))   { if (v < 0 || v > 4) return false; nmd_set_smoothing((int)v); }
+    else return false;
+    return true;
+}
+
 nmd_host nmd_sdl_host(nmd_sdl *s)
 {
     nmd_host h = { .user = s, .time_us = time_us, .present_frame = present, .poll_pad = poll_pad,
@@ -892,6 +1183,12 @@ void nmd_sdl_set_options(nmd_sdl *s, const nmd_option *options, size_t count)
 {
     s->options = options;
     s->option_count = (int)(count > 48 ? 48 : count);
+}
+
+void nmd_sdl_set_savestates(nmd_sdl *s, const char *base)
+{
+    snprintf(s->save_base, sizeof s->save_base, "%s", base ? base : "");
+    if (!s->save_slot) s->save_slot = 1;
 }
 
 /* The width that fills the desktop display (as fit_width for the window): for a game whose
