@@ -43,7 +43,7 @@ static unsigned wide_off(unsigned width) { return width > 320 ? (width - 320) / 
  * art pack also its transparency (255 - alpha; 0 = opaque) and a replacement colour
  * (0xFFRRGGBB; 0 = CRAM's colour of col). */
 typedef struct { uint8_t col, pri, tr, fx; uint32_t argb; uint8_t id; } px;   /* fx: an hblend tile */
-static int smoothing;                                   /* nmd_set_smoothing: 0 off, 1 soft edges, 2-4 EPX, 5-7 xBR */
+static int smoothing;                                   /* nmd_set_smoothing: 0 off, 1 soft edges, 2-4 EPX, 5-7 xBR, 8 soft edges (xBR) */
 /* id: the element the pixel is from (smoothing, below): 1 plane B, 2 plane A, 3 the window,
  * 4 + n the sprite table's entry n. */
 
@@ -332,7 +332,7 @@ static uint32_t blend(uint32_t over, uint32_t under, unsigned alpha)
 /* Returns whether a pixel was blended across columns (hblend): the line then differs from
  * its layers composed pixel by pixel. */
 static bool compose_blended(uint32_t *row, unsigned width, const px *a, const px *b, const px *s,
-                            const px *s2, uint32_t backdrop)
+                            const px *s2, uint32_t backdrop, uint8_t *fx_out)
 {
     static bool soft[NMD_FB_WIDTH];
     bool any_soft = false;
@@ -347,6 +347,7 @@ static bool compose_blended(uint32_t *row, unsigned width, const px *a, const px
         }
         soft[x] = fx;
         any_soft |= fx;
+        if (fx_out) fx_out[x] = fx;
         unsigned k = 0;                                 /* the first opaque layer */
         while (k < n && l[k]->tr) k++;
         uint32_t c = k < n ? (l[k]->argb ? l[k]->argb : rgb(V.cram[l[k]->col])) : backdrop;
@@ -399,12 +400,14 @@ void nmd_wide_blank(unsigned left, unsigned right)
  * - soft edges (1): the 3x picture below averaged back to the console's resolution
  *   (antialiasing by coverage of the shapes each element's upscaling rebuilds);
  * - xBR 2x / 3x / 4x (5-7): as below with xBR instead of EPX (xbr_at, further down);
+ * - soft edges (xBR) (8): soft edges from xBR's 3x instead of EPX's (one-pixel details and
+ *   diagonals inside elements softer);
  * - 2x / 3x / 4x: each layer scaled with EPX (Scale2x / Scale3x; 4x = 2x twice), a pixel's
  *   neighbours "the same" only when of the same element and colour (empty = empty): corners
  *   and diagonals of each element rounded inside its own outline, then composed pixel by
  *   pixel at that resolution with the VDP's priorities and the packs' transparency.
- * Lines with the display off or in mode 4 stay flat (the backdrop or black). Not kept in the
- * smoothed picture: an art pack's horizontal blend (hblend). */
+ * Lines with the display off or in mode 4 stay flat (the backdrop or black). Pixels an art
+ * pack blends across columns (hblend: lay_fx) are kept as drawn, not smoothed. */
 typedef struct { uint32_t c; uint8_t id, pri, tr; } lp;   /* id 0: empty */
 static lp lay[4][NMD_FB_HEIGHT][NMD_FB_WIDTH];          /* B, A, S, S2 */
 static uint32_t lay_backdrop[NMD_FB_HEIGHT];
@@ -415,6 +418,7 @@ static unsigned hi_scale = 1, hi_width, hi_height;      /* the last finished pic
 
 static bool lay_used[4];                                /* a layer had a pixel this frame */
 static bool lay_hblend[NMD_FB_HEIGHT];                  /* the line had hblended pixels */
+static uint8_t lay_fx[NMD_FB_HEIGHT][NMD_FB_WIDTH];     /* which (valid where lay_hblend) */
 static uint8_t lay_edge[NMD_FB_HEIGHT][NMD_FB_WIDTH];   /* find_edges: bit l, layer l has an edge */
 static void keep_layers(unsigned line, unsigned width, const px *b, const px *a, const px *s,
                         const px *s2, uint32_t backdrop)
@@ -436,7 +440,7 @@ static void keep_layers(unsigned line, unsigned width, const px *b, const px *a,
     lay_kind[line] = 0;
 }
 
-void nmd_set_smoothing(int mode) { smoothing = mode < 0 || mode > 7 ? 0 : mode; }
+void nmd_set_smoothing(int mode) { smoothing = mode < 0 || mode > 8 ? 0 : mode; }
 int  nmd_get_smoothing(void) { return smoothing; }
 
 /* One pixel from the four layers (B, A, S, S2) and the backdrop: the VDP's priority order,
@@ -720,6 +724,168 @@ static void xbr_at(int l, unsigned w, unsigned h, unsigned x, unsigned y, unsign
     for (int t = 0; t < 4; t++) xbr_corner(nf, xbr_n_at[t], f, o, xbr_o_at[t][f]);
 }
 
+
+/*
+ * Soft edges, long steps: MLAA (morphological antialiasing) on each element's outline. EPX
+ * rounds 45-degree steps only; a steep or shallow staircase (a spike's sides: one pixel
+ * across every 3-4 rows) kept its steps. Along each boundary between an element's pixel and
+ * an empty one (in its own layer: elements stay apart), a straight run of 2 or more pixels
+ * whose ends both step the same way (a staircase, MLAA's "Z") is crossed by the line through
+ * the middles of the two steps; each pixel on either side gets the share of it the line
+ * leaves to the element: the element's pixel less coverage (its transparency), the empty
+ * pixel some of the element (the neighbour's colour). Runs along columns (steep) and rows
+ * (shallow). In soft edges such a pixel's layer takes that one value for its 9 sub-pixels.
+ */
+static uint8_t ml_in[4][NMD_FB_HEIGHT][NMD_FB_WIDTH];   /* the element pixel's coverage, 255: whole */
+static uint8_t ml_out[4][NMD_FB_HEIGHT][NMD_FB_WIDTH];  /* an empty pixel's coverage by a neighbour */
+static uint8_t ml_from[4][NMD_FB_HEIGHT][NMD_FB_WIDTH]; /* that neighbour: 0 left, 1 right, 2 up, 3 down */
+
+static uint8_t ml_id(int l, bool horiz, int a, int c) { return horiz ? lay[l][c][a].id : lay[l][a][c].id; }
+
+/* Layer l's boundaries between across-positions b - 1 and b, along a: element on side s. */
+static int ml_edge(int l, bool horiz, int a, int b, int s, int na, int nc, uint8_t *id)
+{
+    if (a < 0 || a >= na || b < 1 || b >= nc) return 0;
+    uint8_t in = ml_id(l, horiz, a, s > 0 ? b : b - 1), out = ml_id(l, horiz, a, s > 0 ? b - 1 : b);
+    if (!in || out) return 0;                           /* element against empty only */
+    if (*id && in != *id) return 0;
+    *id = in;
+    return 1;
+}
+
+/* A run along boundary b (side s), along-positions a0..a1, of element id: its coverages
+ * when its two ends step the same way. */
+static void ml_run(int l, bool horiz, int b, int s, int a0, int a1, uint8_t id, int na, int nc)
+{
+    int k = a1 - a0 + 1;
+    if (k < 2) return;
+    uint8_t t1 = id, t2 = id, b1 = id, b2 = id;
+    int dt = ml_edge(l, horiz, a0 - 1, b + 1, s, na, nc, &t1) ? 1 : ml_edge(l, horiz, a0 - 1, b - 1, s, na, nc, &t2) ? -1 : 0;
+    int db = ml_edge(l, horiz, a1 + 1, b + 1, s, na, nc, &b1) ? 1 : ml_edge(l, horiz, a1 + 1, b - 1, s, na, nc, &b2) ? -1 : 0;
+    if (!dt || dt != -db) return;                       /* not a staircase */
+    int ex = s > 0 ? b : b - 1, ox = s > 0 ? b - 1 : b;
+    for (int j = 0; j < k; j++) {
+        double u = dt * (0.5 - (j + 0.5) / k);
+        double cin = 1 - s * u, cout = -s * u;
+        int A = a0 + j;
+        unsigned ix = (unsigned)(horiz ? A : ex), iy = (unsigned)(horiz ? ex : A);
+        unsigned qx = (unsigned)(horiz ? A : ox), qy = (unsigned)(horiz ? ox : A);
+        if (cin < 1) {
+            uint8_t v = (uint8_t)(cin * 255 + 0.5);
+            if (v < ml_in[l][iy][ix]) ml_in[l][iy][ix] = v;
+        }
+        if (cout > 0) {
+            uint8_t v = (uint8_t)(cout * 255 + 0.5);
+            if (v > ml_out[l][qy][qx]) {
+                ml_out[l][qy][qx] = v;
+                ml_from[l][qy][qx] = (uint8_t)(horiz ? (s > 0 ? 3 : 2) : (s > 0 ? 1 : 0));
+            }
+        }
+    }
+}
+
+/* All runs of layer l, both directions, scanning the picture row by row (memory order): a
+ * run along a row (horizontal boundaries) ends within the row; one along a column (vertical
+ * boundaries) is kept open per boundary and side until a row breaks it. */
+static void ml_pass(int l, unsigned w, unsigned h)
+{
+    static int vstart[2][NMD_FB_WIDTH];
+    static uint8_t vid[2][NMD_FB_WIDTH];
+    memset(vid, 0, sizeof vid);
+    for (unsigned y = 0; y <= h; y++) {
+        /* vertical boundaries b (between x = b - 1 and b) at row y */
+        for (unsigned b = 1; b < w; b++)
+            for (int si = 0; si < 2; si++) {
+                int s = si ? 1 : -1;
+                uint8_t id = 0;
+                bool e = false;
+                if (y < h) {
+                    unsigned in = s > 0 ? b : b - 1;
+                    e = (lay_edge[y][in] >> l & 1) && ml_edge(l, false, (int)y, (int)b, s, (int)h, (int)w, &id);
+                }
+                if (vid[si][b] && (!e || id != vid[si][b])) {   /* the open run ends */
+                    ml_run(l, false, (int)b, s, vstart[si][b], (int)y - 1, vid[si][b], (int)h, (int)w);
+                    vid[si][b] = 0;
+                }
+                if (e && !vid[si][b]) { vid[si][b] = id; vstart[si][b] = (int)y; }
+            }
+        if (y == 0 || y >= h) continue;
+        /* horizontal boundary b = y (between rows y - 1 and y), runs along x */
+        for (int si = 0; si < 2; si++) {
+            int s = si ? 1 : -1;
+            unsigned in = s > 0 ? y : y - 1;
+            for (int a = 0; a < (int)w;) {
+                uint8_t id = 0;
+                if (!(lay_edge[in][a] >> l & 1) || !ml_edge(l, true, a, (int)y, s, (int)w, (int)h, &id)) { a++; continue; }
+                int a0 = a;
+                while (a + 1 < (int)w) { uint8_t i2 = id; if (!ml_edge(l, true, a + 1, (int)y, s, (int)w, (int)h, &i2)) break; a++; }
+                ml_run(l, true, (int)y, s, a0, a, id, (int)w, (int)h);
+                a++;
+            }
+        }
+    }
+}
+
+static void ml_layers(unsigned w, unsigned h)
+{
+    for (int l = 0; l < 4; l++) {
+        if (!lay_used[l]) continue;
+        for (unsigned y = 0; y < h; y++) {
+            memset(ml_in[l][y], 255, w);
+            memset(ml_out[l][y], 0, w);
+        }
+        ml_pass(l, w, h);
+    }
+}
+
+/*
+ * Soft edges, one-pixel details inside an element (the user: a lone highlight, a notch in
+ * an eye's edge stayed hard): EPX keeps a pixel whose opposite neighbours match (a lone
+ * pixel, a bump, a notch). Where 3 or 4 of its sides are one colour X of the same element
+ * (not empty: outlines stay whole), its 3 x 3 block is rounded toward X: the corner
+ * sub-pixels between two X sides become X (4 sides: a diamond, 5 / 9 of the pixel left; 3
+ * sides: the two corners on the middle X side's ends).
+ */
+static void bump_round(int l, unsigned w, unsigned h, unsigned x, unsigned y, lp o[9])
+{
+    const lp *E = &lay[l][y][x];
+    if (!E->id) return;
+    const lp *nb[4] = { y ? E - NMD_FB_WIDTH : NULL, x + 1 < w ? E + 1 : NULL,
+                        y + 1 < h ? E + NMD_FB_WIDTH : NULL, x ? E - 1 : NULL };   /* up right down left */
+    for (int k = 0; k < 4; k++) {
+        const lp *X = nb[k];
+        if (!X || !X->id || X->id != E->id || same(X, E)) continue;
+        unsigned sides = 0;
+        for (int j = 0; j < 4; j++) if (nb[j] && same(nb[j], X)) sides |= 1u << j;
+        if (__builtin_popcount(sides) < 3) continue;
+        /* a corner between two X sides: up + right 2, right + down 8, down + left 6, left + up 0 */
+        if ((sides & 1) && (sides & 2)) o[2] = *X;
+        if ((sides & 2) && (sides & 4)) o[8] = *X;
+        if ((sides & 4) && (sides & 8)) o[6] = *X;
+        if ((sides & 8) && (sides & 1)) o[0] = *X;
+        return;
+    }
+}
+
+/* Layer l's pixel (x, y) as MLAA leaves it (*m), when it changed it. */
+static bool ml_pixel(int l, unsigned x, unsigned y, lp *m)
+{
+    const lp *E = &lay[l][y][x];
+    if (E->id && ml_in[l][y][x] < 255) {
+        *m = *E;
+        m->tr = (uint8_t)(255u - (255u - E->tr) * ml_in[l][y][x] / 255u);
+        return true;
+    }
+    if (!E->id && ml_out[l][y][x]) {
+        static const int dx[4] = { -1, 1, 0, 0 }, dy[4] = { 0, 0, -1, 1 };
+        const lp *n = &lay[l][(int)y + dy[ml_from[l][y][x]]][(int)x + dx[ml_from[l][y][x]]];
+        *m = *n;
+        m->tr = (uint8_t)(255u - (255u - n->tr) * ml_out[l][y][x] / 255u);
+        return true;
+    }
+    return false;
+}
+
 /* The finished picture with smoothing: soft edges at 1x, or the scaled picture. */
 static void finish(void)
 {
@@ -732,12 +898,15 @@ static void finish(void)
      * coverage of the shapes each element's own upscaling rebuilds: outlines and inner
      * contours rounded, not blurred; elements apart). Computed only where a layer has an
      * edge: elsewhere the 9 pixels are the pixel itself and so is their average. */
-    if (smoothing == 1) {
+    if (smoothing == 1 || smoothing == 8) {
+        if (smoothing == 8) xbr_tables();
+        ml_layers(width, lines);
         for (unsigned y = 0; y < lines; y++) {
             if (lay_kind[y]) continue;
             for (unsigned x = lay_blank[y][0]; x < width - lay_blank[y][1]; x++) {
                 unsigned edge = lay_edge[y][x];         /* the layers with an edge here */
                 if (!edge) continue;                    /* the 1x pixel as drawn */
+                if (lay_hblend[y] && lay_fx[y][x]) continue;   /* blended across columns: as drawn */
                 static const lp none;
                 const lp *E[4];
                 for (int l = 0; l < 4; l++) E[l] = lay_used[l] ? &lay[l][y][x] : &none;
@@ -745,8 +914,16 @@ static void finish(void)
                  * a sub-pixel equal to the source pixel in every layer is the source's
                  * colour, composed once. */
                 lp sub[4][9];
-                for (int l = 0; l < 4; l++)
-                    if (edge >> l & 1) epx_at(l, width, lines, x, y, 3, sub[l]);
+                for (int l = 0; l < 4; l++) {
+                    if (!(edge >> l & 1)) continue;
+                    lp m;
+                    if (ml_pixel(l, x, y, &m)) for (int i = 0; i < 9; i++) sub[l][i] = m;   /* MLAA's */
+                    else {
+                        if (smoothing == 8) xbr_at(l, width, lines, x, y, 3, sub[l]);   /* soft edges (xBR) */
+                        else epx_at(l, width, lines, x, y, 3, sub[l]);
+                        bump_round(l, width, lines, x, y, sub[l]);
+                    }
+                }
                 /* the source's colour: the line as drawn (its layers composed alike) */
                 uint32_t ce = lay_hblend[y] ? compose_lp(E[0], E[1], E[2], E[3], lay_backdrop[y])
                                             : nmd_fb[y * NMD_FB_WIDTH + x];
@@ -792,8 +969,9 @@ static void finish(void)
             const lp *E[4];
             for (int l = 0; l < 4; l++) E[l] = lay_used[l] ? &lay[l][sy][sx] : &none;
             bool blank = sx < lay_blank[sy][0] || sx >= width - lay_blank[sy][1];
-            unsigned edge = blank ? 0 : lay_edge[sy][sx];
-            uint32_t ce = blank || !lay_hblend[sy] ? src[sx] : compose_lp(E[0], E[1], E[2], E[3], lay_backdrop[sy]);
+            bool fx = lay_hblend[sy] && lay_fx[sy][sx];    /* blended across columns: as drawn */
+            unsigned edge = blank || fx ? 0 : lay_edge[sy][sx];
+            uint32_t ce = blank || fx || !lay_hblend[sy] ? src[sx] : compose_lp(E[0], E[1], E[2], E[3], lay_backdrop[sy]);
             if (!edge) {
                 for (unsigned j = 0; j < k; j++)
                     for (unsigned i = 0; i < k; i++) o[j * hw + i] = ce;
@@ -872,7 +1050,7 @@ void vdp_render_line(unsigned line)
     draw_sprites(line, s, pack ? s2 : NULL, width);
     if (smoothing) keep_layers(line, width, b, a, s, pack ? s2 : NULL, backdrop);
     lay_hblend[line] = false;
-    if (pack && line_packed) lay_hblend[line] = compose_blended(row, width, a, b, s, s2, backdrop);
+    if (pack && line_packed) lay_hblend[line] = compose_blended(row, width, a, b, s, s2, backdrop, smoothing ? lay_fx[line] : NULL);
     else for (unsigned x = 0; x < width; x++) {
         const px *top;
         if      (s[x].col && s[x].pri) top = &s[x];

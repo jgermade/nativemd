@@ -38,23 +38,27 @@
  * dropped: a frame's samples skipped); the window title counts them, and they are printed
  * at exit.
  *
- * The menu (Esc, or a controller's Back): the game holds while it is open, the picture
- * dimmed behind it. Graphics (window size, fullscreen, VSync, frame delay, early display,
- * smoothing (nmd_set_smoothing), the statistics panel (off, compact: one line, full), and the game's options in section "Graphics", e.g. widescreen) and
- * the game's other options under their sections (nmd_game.options: its mods), changed at once
- * (an option's note says when one waits, e.g. for the next level); Quit. Up / Down choose,
- * Left / Right change; Enter / A on an option shows it alone in a bar at the bottom (the
- * picture uncovered, redrawn after each change: nmd_render_again), where Up / Down step
- * through the options and Enter goes back to the whole menu, as does stepping past the
- * first or the last option (the whole menu then on the item reached); Esc / B / Back return to the
- * game. It opens again as it was left (the item, the bar or the whole menu). Buttons held when it closes
- * reach the game only once released (Enter would otherwise press Start).
- *
- * Savestates (when the player gave where: nmd_sdl_set_savestates), first in the menu: Save
- * state and Load state, each on slot 1-5 (Left / Right, the slot shared; the value shows the
- * slot and when it was saved, or "empty"), Enter saving or loading (nmd_savestate_*). A load
- * returns to the game; a refusal ("only in a level") is shown under the menu. F5 / F9 save
- * to / load from the current slot while playing, with a message on the picture for 2 s.
+ * The menu, made to be used with a 3-button Mega Drive pad (A, B, C, Start): holding Start
+ * (or Enter) half a second opens it (a shorter press reaches the game as Start when it is
+ * let go), or, with Graphic options' "Menu button" set to "START", a press of Start opens it
+ * (the main page then has "Press START in the game"); Esc and a controller's Back open it
+ * at once. The game holds while it is open,
+ * the picture dimmed behind it. The main page: Continue; the savestate slots, five boxes in
+ * a row (Left / Right choose one, each showing when it was saved or "empty"; A loads it and
+ * returns to the game, B saves to it; nmd_savestate_*, when the player gave where:
+ * nmd_sdl_set_savestates); Graphic options; Mods; Quit game. A enters a page or does the
+ * item; B (away from the slots) continues. A page (Graphic options: window size,
+ * fullscreen, VSync, frame delay, early display, smoothing (nmd_set_smoothing), the
+ * statistics panel, and the game's "Graphics" options, e.g. widescreen; Mods: the game's
+ * other options, nmd_game.options, under their sections): Up / Down choose, Left / Right (or
+ * A) change, at once (an option's note says when one waits, e.g. for the next level); B
+ * goes back to the main page; C shows the selected option alone in a bar at the bottom
+ * (the picture uncovered, redrawn after each change: nmd_render_again), where Up / Down
+ * step through the page's options (past its first or last: the page again) and C or B
+ * return to the page. Keyboard: the arrows, A / Enter / Space (A), S / Backspace / Esc (B),
+ * D (C), and Start (Enter held) closes it. It opens again as it was left. Buttons held when
+ * it closes reach the game only once released. F5 / F9 save to / load from the current
+ * slot while playing, with a message on the picture for 2 s.
  */
 #include <math.h>
 #include <stdio.h>
@@ -118,6 +122,12 @@ struct nmd_sdl {
     bool                menu_open, suppress_pad;
     int                 hud_mode;            /* the menu's Statistics: 0 off, 1 compact, 2 full */
     bool                menu_bar;            /* the selected option alone, at the bottom */
+    int                 menu_page;           /* 0 the main page, 1 graphic options, 2 mods */
+    int                 menu_main_sel;       /* the main page's item, kept while in a page */
+    uint64_t            start_t0;            /* Start / Enter held since (0: not held; ~0: it opened the menu) */
+    int                 start_pulse;         /* frames left of a Start for the game (a tap, the menu's item) */
+    bool                menu_start_tap;      /* the menu opens on Start itself (else Start held) */
+    bool                start_was_down;      /* (menu_start_tap) Start down at the last poll */
     bool                redraw;              /* an option changed: the picture drawn again */
     int                 menu_sel;
     const nmd_option   *options;             /* the game's (nmd_sdl_set_options) */
@@ -345,38 +355,51 @@ static void open_first_pad(nmd_sdl *s)
 
 /* ---- The menu ------------------------------------------------------------------------ */
 enum { M_CONTINUE, M_SCALE, M_FULLSCREEN, M_VSYNC, M_DELAY, M_EARLY, M_STATS, M_OPTION, M_QUIT, M_HEADER,
-       M_SAVE, M_LOAD, M_SMOOTH };
+       M_SLOTS, M_SMOOTH, M_GRAPHICS, M_MODS, M_MENUKEY, M_GAMESTART };
 #define SAVE_SLOTS 5
 typedef struct { int kind, option; const char *text; } menu_item;
 
 static const char *option_section(const nmd_option *o) { return o->section ? o->section : "Game"; }
 
-/* Continue; Graphics: the host's video settings and the game's "Graphics" options; the
- * game's other sections in the order they first appear; Quit. Headers are not selectable. */
+/* The items of the page open: the main page (Continue, the slots, the two pages, Quit),
+ * Graphic options (the host's video settings and the game's "Graphics" options) or Mods
+ * (the game's other options, a header for each section when there are several). Headers are
+ * not selectable. */
 static int menu_items(const nmd_sdl *s, menu_item *it)
 {
     int n = 0;
-    it[n++] = (menu_item){ M_CONTINUE, -1, NULL };
-    if (s->save_base[0]) {
-        it[n++] = (menu_item){ M_HEADER, -1, "Savestates" };
-        it[n++] = (menu_item){ M_SAVE, -1, NULL };
-        it[n++] = (menu_item){ M_LOAD, -1, NULL };
+    if (s->menu_page == 0) {
+        it[n++] = (menu_item){ M_CONTINUE, -1, NULL };
+        if (s->menu_start_tap) it[n++] = (menu_item){ M_GAMESTART, -1, NULL };   /* Start opens the menu */
+        if (s->save_base[0]) it[n++] = (menu_item){ M_SLOTS, -1, NULL };
+        it[n++] = (menu_item){ M_GRAPHICS, -1, NULL };
+        it[n++] = (menu_item){ M_MODS, -1, NULL };
+        it[n++] = (menu_item){ M_QUIT, -1, NULL };
+        return n;
     }
-    it[n++] = (menu_item){ M_HEADER, -1, "Graphics" };
-    static const int video[] = { M_SCALE, M_FULLSCREEN, M_VSYNC, M_DELAY, M_EARLY, M_SMOOTH, M_STATS };
-    for (int i = 0; i < 7; i++) it[n++] = (menu_item){ video[i], -1, NULL };
-    for (int i = 0; i < s->option_count; i++)
-        if (!strcmp(option_section(&s->options[i]), "Graphics")) it[n++] = (menu_item){ M_OPTION, i, NULL };
+    if (s->menu_page == 1) {
+        static const int video[] = { M_SCALE, M_FULLSCREEN, M_VSYNC, M_DELAY, M_EARLY, M_SMOOTH, M_STATS, M_MENUKEY };
+        for (int i = 0; i < 8; i++) it[n++] = (menu_item){ video[i], -1, NULL };
+        for (int i = 0; i < s->option_count; i++)
+            if (!strcmp(option_section(&s->options[i]), "Graphics")) it[n++] = (menu_item){ M_OPTION, i, NULL };
+        return n;
+    }
+    int sections = 0;
+    for (int i = 0; i < s->option_count; i++) {
+        const char *sec = option_section(&s->options[i]);
+        bool first = strcmp(sec, "Graphics") != 0;
+        for (int j = 0; j < i && first; j++) if (!strcmp(option_section(&s->options[j]), sec)) first = false;
+        sections += first;
+    }
     for (int i = 0; i < s->option_count; i++) {
         const char *sec = option_section(&s->options[i]);
         bool first = strcmp(sec, "Graphics") != 0;
         for (int j = 0; j < i && first; j++) if (!strcmp(option_section(&s->options[j]), sec)) first = false;
         if (!first) continue;
-        it[n++] = (menu_item){ M_HEADER, -1, sec };
+        if (sections > 1) it[n++] = (menu_item){ M_HEADER, -1, sec };
         for (int j = i; j < s->option_count && n < 94; j++)
             if (!strcmp(option_section(&s->options[j]), sec)) it[n++] = (menu_item){ M_OPTION, j, NULL };
     }
-    it[n++] = (menu_item){ M_QUIT, -1, NULL };
     return n;
 }
 
@@ -405,18 +428,16 @@ static void slot_path(const nmd_sdl *s, int slot, char *path, size_t size)
     snprintf(path, size, "%s.%d.nmsv", s->save_base, slot);
 }
 
-/* "slot N  14:31" (saved today), "slot N  12-01 14:31", or "slot N  empty". */
-static void slot_text(const nmd_sdl *s, char *out, size_t size)
+/* When slot n was saved: "14:31" (today), "12-01" (another day), or "empty". */
+static void slot_when(const nmd_sdl *s, int slot, char *out, size_t size)
 {
     char path[1100];
-    slot_path(s, s->save_slot, path, sizeof path);
+    slot_path(s, slot, path, sizeof path);
     struct stat st;
-    if (stat(path, &st) != 0) { snprintf(out, size, "slot %d  empty", s->save_slot); return; }
+    if (stat(path, &st) != 0) { snprintf(out, size, "empty"); return; }
     time_t now = time(NULL), t = st.st_mtime;
     struct tm a = *localtime(&now), b = *localtime(&t);
-    char when[32];
-    strftime(when, sizeof when, a.tm_yday == b.tm_yday && a.tm_year == b.tm_year ? "%H:%M" : "%m-%d %H:%M", &b);
-    snprintf(out, size, "slot %d  %s", s->save_slot, when);
+    strftime(out, size, a.tm_yday == b.tm_yday && a.tm_year == b.tm_year ? "%H:%M" : "%m-%d", &b);
 }
 
 static void say(nmd_sdl *s, const char *msg)
@@ -453,9 +474,12 @@ static int menu_text(const nmd_sdl *s, menu_item m, const char **label, char *va
     switch (m.kind) {
     case M_HEADER:     *label = m.text; value[0] = 0; return 0;
     case M_CONTINUE:   *label = "Continue"; value[0] = 0; return 0;
-    case M_QUIT:       *label = "Quit"; value[0] = 0; return 0;
-    case M_SAVE:       *label = "Save state"; slot_text(s, value, vsize); return SAVE_SLOTS;
-    case M_LOAD:       *label = "Load state"; slot_text(s, value, vsize); return SAVE_SLOTS;
+    case M_QUIT:       *label = "Quit game"; value[0] = 0; return 0;
+    case M_GRAPHICS:   *label = "Graphic options"; value[0] = 0; return 0;
+    case M_MODS:       *label = "Mods"; value[0] = 0; return 0;
+    case M_SLOTS:      *label = "Savestates"; value[0] = 0; return 0;
+    case M_GAMESTART:  *label = "Press START in the game"; value[0] = 0; return 0;
+    case M_MENUKEY:    *label = "Menu button"; snprintf(value, vsize, "%s", s->menu_start_tap ? "START" : "hold START"); return 2;
     case M_SCALE:      *label = "Window size";
         if (s->fullscreen) snprintf(value, vsize, "fullscreen");
         else snprintf(value, vsize, "%dx", window_scale(s));
@@ -474,10 +498,10 @@ static int menu_text(const nmd_sdl *s, menu_item m, const char **label, char *va
     }
     case M_SMOOTH: {
         static const char *const names[] = { "off", "soft edges", "smooth 2x", "smooth 3x", "smooth 4x",
-                                             "xBR 2x", "xBR 3x", "xBR 4x" };
+                                             "xBR 2x", "xBR 3x", "xBR 4x", "soft edges (xBR)" };
         *label = "Smoothing";
         snprintf(value, vsize, "%s", names[nmd_get_smoothing()]);
-        return 8;
+        return 9;
     }
     default: {
         const nmd_option *o = &s->options[m.option];
@@ -507,11 +531,10 @@ static void menu_change(nmd_sdl *s, menu_item m, int dir)
     case M_DELAY:      s->fd_on = !s->fd_on; break;
     case M_EARLY:      nmd_set_early_display(!nmd_get_early_display()); break;
     case M_STATS:      s->hud_mode = ((s->hud_mode + dir) % 3 + 3) % 3; break;
-    case M_SMOOTH:     nmd_set_smoothing(((nmd_get_smoothing() + dir) % 8 + 8) % 8); break;
-    case M_SAVE: case M_LOAD:
-        s->save_slot = (s->save_slot - 1 + dir + SAVE_SLOTS) % SAVE_SLOTS + 1;
-        s->save_msg[0] = 0;
-        return;
+    case M_SMOOTH:     nmd_set_smoothing(((nmd_get_smoothing() + dir) % 9 + 9) % 9); break;
+    case M_GRAPHICS: case M_MODS: case M_SLOTS: return;
+    case M_GAMESTART: s->start_pulse = 4; s->menu_open = false; return;   /* Start for 4 frames */
+    case M_MENUKEY:  s->menu_start_tap = !s->menu_start_tap; return;
     default: {
         const nmd_option *o = &s->options[m.option];
         int count = o->count > 0 ? o->count : 2, v = o->get ? o->get() : 0;
@@ -522,42 +545,83 @@ static void menu_change(nmd_sdl *s, menu_item m, int dir)
     s->redraw = true;
 }
 
-static void menu_key(nmd_sdl *s, int key)   /* 'u' 'd' 'l' 'r' 'e' (enter) 'b' (back) */
+/* The first selectable item of the page from i in direction step (no wrap), or -1. */
+static int menu_next(const menu_item *it, int n, int i, int step)
+{
+    do i += step; while (i >= 0 && i < n && it[i].kind == M_HEADER);
+    return i >= 0 && i < n ? i : -1;
+}
+
+static void menu_close(nmd_sdl *s) { s->menu_open = false; }
+
+/* 'u' 'd' 'l' 'r', 'a' (A, Enter), 'b' (B, back), 'c' (C: the bar), 's' (Start: continue) */
+static void menu_key(nmd_sdl *s, int key)
 {
     menu_item it[96];
     int n = menu_items(s, it);
     if (s->menu_sel >= n) s->menu_sel = n - 1;
-    int k = it[s->menu_sel].kind;
-    bool action = k == M_CONTINUE || k == M_QUIT || k == M_HEADER;
-    if (key != 'e') s->save_msg[0] = 0;                 /* a message lasts until the next key */
-    switch (key) {
-    case 'u': case 'd': {
-        if (s->menu_bar) {                              /* the bar: settings only, no wrap */
-            int i = s->menu_sel, step = key == 'u' ? -1 : 1;
-            do i += step; while (i >= 0 && i < n && it[i].kind == M_HEADER);
-            if (i < 0 || i >= n || it[i].kind == M_CONTINUE || it[i].kind == M_QUIT ||
-                it[i].kind == M_SAVE || it[i].kind == M_LOAD) {
-                s->menu_bar = false;                    /* past the first or last: the whole menu */
-                if (i >= 0 && i < n) s->menu_sel = i;   /* on the item reached (Save, Quit...) */
-            } else s->menu_sel = i;
+    if (s->menu_sel < 0 || it[s->menu_sel].kind == M_HEADER) s->menu_sel = menu_next(it, n, -1, 1);
+    menu_item m = it[s->menu_sel];
+    if (key != 'a' && key != 'b') s->save_msg[0] = 0;   /* a message lasts until the next key */
+    if (key == 's') { menu_close(s); goto done; }
+    if (s->menu_page == 0) {                            /* the main page */
+        switch (key) {
+        case 'u': case 'd': {
+            int i = menu_next(it, n, s->menu_sel, key == 'u' ? -1 : 1);
+            if (i < 0) i = key == 'u' ? menu_next(it, n, n, -1) : menu_next(it, n, -1, 1);   /* wrap */
+            s->menu_sel = i;
             break;
         }
-        int step = key == 'u' ? n - 1 : 1;
-        do s->menu_sel = (s->menu_sel + step) % n;
-        while (it[s->menu_sel].kind == M_HEADER);
+        case 'l': case 'r':
+            if (m.kind == M_SLOTS) {
+                s->save_slot = (s->save_slot - 1 + (key == 'l' ? -1 : 1) + SAVE_SLOTS) % SAVE_SLOTS + 1;
+                s->save_msg[0] = 0;
+            }
+            break;
+        case 'a':
+            if (m.kind == M_SLOTS) { if (savestate(s, true)) menu_close(s); }   /* load: back to the game */
+            else if (m.kind == M_GRAPHICS || m.kind == M_MODS) {
+                s->menu_main_sel = s->menu_sel;
+                s->menu_page = m.kind == M_GRAPHICS ? 1 : 2;
+                s->menu_bar = false;
+                s->menu_sel = -1;                       /* the page's first item (next key) */
+                menu_item pit[96];
+                int pn = menu_items(s, pit);
+                s->menu_sel = menu_next(pit, pn, -1, 1);
+                if (s->menu_sel < 0) { s->menu_page = 0; s->menu_sel = s->menu_main_sel; }   /* empty */
+            } else menu_change(s, m, +1);               /* Continue, Quit */
+            break;
+        case 'b':
+            if (m.kind == M_SLOTS) savestate(s, false); /* B: save to the slot */
+            else menu_close(s);
+            break;
+        default: break;
+        }
+        goto done;
+    }
+    switch (key) {                                      /* a page */
+    case 'u': case 'd': {
+        int i = menu_next(it, n, s->menu_sel, key == 'u' ? -1 : 1);
+        if (s->menu_bar) {                              /* the bar: past the ends, the page */
+            if (i < 0) s->menu_bar = false;
+            else s->menu_sel = i;
+            break;
+        }
+        if (i < 0) i = key == 'u' ? menu_next(it, n, n, -1) : menu_next(it, n, -1, 1);   /* wrap */
+        s->menu_sel = i;
         break;
     }
-    case 'l': if (!action) menu_change(s, it[s->menu_sel], -1); break;
-    case 'r': if (!action) menu_change(s, it[s->menu_sel], +1); break;
-    case 'e':
-        if (k == M_SAVE) savestate(s, false);
-        else if (k == M_LOAD) { if (savestate(s, true)) s->menu_open = false; }   /* back to the game */
-        else if (action) menu_change(s, it[s->menu_sel], +1);   /* Continue, Quit */
-        else s->menu_bar = !s->menu_bar;                    /* the option alone / the whole menu */
+    case 'l': menu_change(s, m, -1); break;
+    case 'r': case 'a': menu_change(s, m, +1); break;
+    case 'c': s->menu_bar = !s->menu_bar; break;
+    case 'b':
+        if (s->menu_bar) s->menu_bar = false;           /* the bar: the page again */
+        else { s->menu_page = 0; s->menu_sel = s->menu_main_sel; }
         break;
-    case 'b': s->menu_open = false; break;
+    default: break;
     }
-    if (!s->menu_open) s->suppress_pad = true;          /* held buttons wait for a release */
+done:
+    if (!s->menu_open) { s->suppress_pad = true; s->menu_bar = false; }   /* held buttons wait for a release */
 }
 
 /* The selected option alone, in a bar at the bottom: "< value >" and its note. */
@@ -623,6 +687,14 @@ static void draw_toast(nmd_sdl *s)
     SDL_RenderSetLogicalSize(r, s->tex_w > 320 ? s->tex_w : 320, s->tex_h);
 }
 
+/* The keys of the page open, at the panel's bottom. */
+static const char *menu_hints(const nmd_sdl *s, menu_item m)
+{
+    if (s->menu_page) return "A / Right change    B back    C bar";
+    if (m.kind == M_SLOTS) return "Left / Right slot    A load    B save";
+    return "A choose    B continue";
+}
+
 static void draw_menu(nmd_sdl *s)
 {
     SDL_Renderer *r = s->renderer;
@@ -643,6 +715,7 @@ static void draw_menu(nmd_sdl *s)
     if (s->font) {
         menu_item it[96];
         int n = menu_items(s, it);
+        if (s->menu_sel < 0 || s->menu_sel >= n) s->menu_sel = menu_next(it, n, -1, 1);
         float lh = hud_line_height(s->font) * 1.25f, pad = (float)px, lw = 0, vw = 0;
         char value[64];
         const char *label;
@@ -654,15 +727,23 @@ static void draw_menu(nmd_sdl *s)
         }
         float arrows = hud_text_width(s->font, "<  ") * 2, gap = (float)px * 2;
         float w = lw + gap + vw + arrows + 2 * pad;
-        float nw = 0;                                   /* the widest note */
-        for (int i = 0; i < s->option_count; i++)
-            if (s->options[i].note && hud_text_width(s->font, s->options[i].note) > nw)
-                nw = hud_text_width(s->font, s->options[i].note);
+        float box = hud_text_width(s->font, "00-00") + pad, slots_w = SAVE_SLOTS * box + (SAVE_SLOTS - 1) * pad * 0.4f;
+        bool has_slots = false;
+        for (int i = 0; i < n; i++) has_slots |= it[i].kind == M_SLOTS;
+        if (has_slots && w < slots_w + 2 * pad) w = slots_w + 2 * pad;
+        const char *note = it[s->menu_sel].kind == M_OPTION ? s->options[it[s->menu_sel].option].note : NULL;
+        if (s->save_msg[0]) note = s->save_msg;          /* a save / load's outcome */
+        float nw = 0;                                   /* the widest note of the page */
+        for (int i = 0; i < n; i++)
+            if (it[i].kind == M_OPTION && s->options[it[i].option].note && hud_text_width(s->font, s->options[it[i].option].note) > nw)
+                nw = hud_text_width(s->font, s->options[it[i].option].note);
         if (s->save_msg[0] && hud_text_width(s->font, s->save_msg) > nw) nw = hud_text_width(s->font, s->save_msg);
-        /* title 1.2, the items (a header 0.2 more), the gap before Quit 0.3, the note's line 1.4 */
+        const char *hints = menu_hints(s, it[s->menu_sel]);
+        if (hud_text_width(s->font, hints) > nw) nw = hud_text_width(s->font, hints);
         int headers = 0;
         for (int i = 0; i < n; i++) headers += it[i].kind == M_HEADER;
-        float h = (1.2f + (float)n + (float)headers * 0.2f + 0.3f + (s->option_count || s->save_base[0] ? 1.4f : 0)) * lh + 2 * pad;
+        /* title 1.2, the items (a header 0.2 more; the slots 2.2), the note's line 1.4, the hints 1.2 */
+        float h = (1.2f + (float)n + (float)headers * 0.2f + (has_slots ? 1.2f : 0) + 1.4f + 1.2f) * lh + 2 * pad;
         if (w < nw + 2 * pad) w = nw + 2 * pad;
         if (w < (float)ow * 0.4f) w = (float)ow * 0.4f;
         SDL_FRect panel = { ((float)ow - w) / 2, ((float)oh - h) / 2, w, h };
@@ -670,9 +751,8 @@ static void draw_menu(nmd_sdl *s)
         SDL_RenderFillRectF(r, &panel);
         float y = panel.y + pad;
         SDL_SetRenderDrawColor(r, 255, 230, 90, 255);
-        hud_text_draw(r, s->font, panel.x + pad, y, "Paused");
+        hud_text_draw(r, s->font, panel.x + pad, y, s->menu_page == 1 ? "Graphic options" : s->menu_page == 2 ? "Mods" : "Paused");
         y += lh * 1.2f;
-        const char *note = NULL;
         for (int i = 0; i < n; i++) {
             if (it[i].kind == M_HEADER) {
                 SDL_SetRenderDrawColor(r, 120, 130, 150, 255);
@@ -680,17 +760,44 @@ static void draw_menu(nmd_sdl *s)
                 y += lh * 1.2f;
                 continue;
             }
-            if (it[i].kind == M_QUIT) y += lh * 0.3f;
-            int count = menu_text(s, it[i], &label, value, sizeof value);
             bool sel = i == s->menu_sel;
+            if (it[i].kind == M_SLOTS) {                /* five boxes: the slot, when it was saved */
+                float bx = panel.x + (panel.w - slots_w) / 2, bh = lh * 2.0f;
+                for (int k = 1; k <= SAVE_SLOTS; k++) {
+                    SDL_FRect b = { bx, y, box, bh };
+                    bool cur = k == s->save_slot;
+                    if (sel && cur) SDL_SetRenderDrawColor(r, 60, 70, 110, 255);
+                    else SDL_SetRenderDrawColor(r, 32, 36, 54, 255);
+                    SDL_RenderFillRectF(r, &b);
+                    if (cur) {                          /* the current slot outlined */
+                        SDL_SetRenderDrawColor(r, 255, 230, 90, sel ? 255 : 120);
+                        SDL_RenderDrawRectF(r, &b);
+                    }
+                    char num[4], when[16];
+                    snprintf(num, sizeof num, "%d", k);
+                    slot_when(s, k, when, sizeof when);
+                    SDL_SetRenderDrawColor(r, 245, 245, 250, 255);
+                    hud_text_draw(r, s->font, b.x + (b.w - hud_text_width(s->font, num)) / 2, b.y + lh * 0.05f, num);
+                    SDL_SetRenderDrawColor(r, 160, 170, 190, 255);
+                    hud_text_draw(r, s->font, b.x + (b.w - hud_text_width(s->font, when)) / 2, b.y + lh * 0.95f, when);
+                    bx += box + pad * 0.4f;
+                }
+                y += lh * 2.2f;
+                continue;
+            }
+            int count = menu_text(s, it[i], &label, value, sizeof value);
             if (sel) {
                 SDL_FRect bar = { panel.x + pad * 0.5f, y - lh * 0.1f, panel.w - pad, lh };
                 SDL_SetRenderDrawColor(r, 60, 70, 110, 255);
                 SDL_RenderFillRectF(r, &bar);
-                if (it[i].kind == M_OPTION) note = s->options[it[i].option].note;
             }
             SDL_SetRenderDrawColor(r, 245, 245, 250, 255);
-            hud_text_draw(r, s->font, panel.x + pad + (it[i].kind == M_CONTINUE || it[i].kind == M_QUIT ? 0 : pad), y, label);
+            bool page_link = it[i].kind == M_GRAPHICS || it[i].kind == M_MODS;
+            hud_text_draw(r, s->font, panel.x + pad + (s->menu_page ? pad : 0), y, label);
+            if (page_link) {
+                SDL_SetRenderDrawColor(r, 160, 170, 190, 255);
+                hud_text_draw(r, s->font, panel.x + panel.w - pad - hud_text_width(s->font, ">"), y, ">");
+            }
             if (count) {
                 float vx = panel.x + panel.w - pad - arrows / 2 - vw;
                 SDL_SetRenderDrawColor(r, 255, 230, 90, 255);
@@ -700,13 +807,15 @@ static void draw_menu(nmd_sdl *s)
             }
             y += lh;
         }
-        if (s->save_msg[0]) note = s->save_msg;          /* a save / load's outcome */
-        if (note) {                                     /* the selected option's note, below Quit */
+        if (note) {                                     /* the selected option's note */
             SDL_SetRenderDrawColor(r, 160, 170, 190, 255);
             if (note == s->save_msg) SDL_SetRenderDrawColor(r, 255, 230, 90, 255);
             float tw = hud_text_width(s->font, note);
             hud_text_draw(r, s->font, panel.x + (panel.w - tw) / 2, y + lh * 0.4f, note);
         }
+        SDL_SetRenderDrawColor(r, 120, 130, 150, 255);  /* the keys */
+        float hw = hud_text_width(s->font, hints);
+        hud_text_draw(r, s->font, panel.x + (panel.w - hw) / 2, panel.y + panel.h - pad - lh * 0.9f, hints);
     }
     SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE);
     SDL_SetRenderDrawColor(r, 0, 0, 0, 255);
@@ -726,12 +835,13 @@ static void handle_events(nmd_sdl *s)
                 case SDLK_DOWN:  menu_key(s, 'd'); break;
                 case SDLK_LEFT:  menu_key(s, 'l'); break;
                 case SDLK_RIGHT: menu_key(s, 'r'); break;
-                case SDLK_RETURN: case SDLK_KP_ENTER: case SDLK_SPACE:
-                    if (!e.key.repeat) menu_key(s, 'e');
+                case SDLK_RETURN: case SDLK_KP_ENTER: case SDLK_SPACE: case SDLK_a:
+                    if (!e.key.repeat) menu_key(s, 'a');
                     break;
-                case SDLK_ESCAPE: case SDLK_BACKSPACE:
+                case SDLK_ESCAPE: case SDLK_BACKSPACE: case SDLK_s:
                     if (!e.key.repeat) menu_key(s, 'b');
                     break;
+                case SDLK_d: if (!e.key.repeat) menu_key(s, 'c'); break;
                 default: break;
                 }
                 break;
@@ -757,15 +867,16 @@ static void handle_events(nmd_sdl *s)
                     s->menu_open = true;                /* at the last item chosen */
                 break;
             }
-            switch (e.cbutton.button) {
+            switch (e.cbutton.button) {                 /* as the game's pad: A, B, X = C */
             case SDL_CONTROLLER_BUTTON_DPAD_UP:    menu_key(s, 'u'); break;
             case SDL_CONTROLLER_BUTTON_DPAD_DOWN:  menu_key(s, 'd'); break;
             case SDL_CONTROLLER_BUTTON_DPAD_LEFT:  menu_key(s, 'l'); break;
             case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: menu_key(s, 'r'); break;
-            case SDL_CONTROLLER_BUTTON_A: case SDL_CONTROLLER_BUTTON_START: menu_key(s, 'e'); break;
-            case SDL_CONTROLLER_BUTTON_B: case SDL_CONTROLLER_BUTTON_BACK: case SDL_CONTROLLER_BUTTON_GUIDE:
-                menu_key(s, 'b');
-                break;
+            case SDL_CONTROLLER_BUTTON_A:          menu_key(s, 'a'); break;
+            case SDL_CONTROLLER_BUTTON_B:          menu_key(s, 'b'); break;
+            case SDL_CONTROLLER_BUTTON_X:          menu_key(s, 'c'); break;
+            case SDL_CONTROLLER_BUTTON_START:      menu_key(s, 's'); break;
+            case SDL_CONTROLLER_BUTTON_BACK: case SDL_CONTROLLER_BUTTON_GUIDE: menu_key(s, 'b'); break;
             default: break;
             }
             break;
@@ -1050,7 +1161,7 @@ static uint16_t poll_pad(void *user, int port, uint64_t frame)
     if (k[SDL_SCANCODE_X]) b |= NMD_PAD_Y;               /* io.c has no 6-button protocol yet) */
     if (k[SDL_SCANCODE_C]) b |= NMD_PAD_Z;
     bool fullscreen_combo = (SDL_GetModState() & (KMOD_ALT | KMOD_GUI)) != 0;
-    if ((k[SDL_SCANCODE_RETURN] || k[SDL_SCANCODE_KP_ENTER]) && !fullscreen_combo) b |= NMD_PAD_START;
+    bool start = (k[SDL_SCANCODE_RETURN] || k[SDL_SCANCODE_KP_ENTER]) && !fullscreen_combo;
     if (s->pad) {
         SDL_GameController *c = s->pad;
         const int dead = 12000;
@@ -1067,10 +1178,29 @@ static uint16_t poll_pad(void *user, int port, uint64_t frame)
         if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_LEFTSHOULDER)) b |= NMD_PAD_X;
         if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)) b |= NMD_PAD_Z;
         if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_BACK)) b |= NMD_PAD_MODE;
-        if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_START)) b |= NMD_PAD_START;
+        if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_START)) start = true;
     }
+    /* Start (Enter) and the menu. "hold START": held half a second it opens the menu (the
+     * game never sees it); let go sooner, the game gets Start for 4 frames from then.
+     * "START": a press opens the menu (its "Press START in the game" gives the game one). */
+    uint64_t now = SDL_GetPerformanceCounter(), half = SDL_GetPerformanceFrequency() / 2;
+    if (s->menu_start_tap) {
+        if (start && !s->start_was_down && !s->suppress_pad) { s->menu_open = true; s->start_was_down = true; return 0; }
+        s->start_was_down = start;
+    } else if (start) {
+        if (!s->start_t0) s->start_t0 = now;
+        else if (s->start_t0 != ~0ull && now - s->start_t0 >= half && !s->suppress_pad) {
+            s->start_t0 = ~0ull;                        /* opened: its release is not a tap */
+            s->menu_open = true;
+            return 0;
+        }
+    } else {
+        if (s->start_t0 && s->start_t0 != ~0ull && !s->suppress_pad) s->start_pulse = 4;   /* a tap */
+        s->start_t0 = 0;
+    }
+    if (s->start_pulse > 0) { b |= NMD_PAD_START; s->start_pulse--; }
     if (s->suppress_pad) {                              /* after the menu: until all released */
-        if (b) return 0;
+        if (b || start) return 0;
         s->suppress_pad = false;
     }
     return b;
@@ -1132,7 +1262,7 @@ nmd_sdl *nmd_sdl_open(const char *title, const char *region, int scale, bool ful
 }
 
 /* The host's settings kept between runs (play's options file). */
-static const char *const setting_keys[] = { "scale", "fullscreen", "vsync", "frame-delay", "statistics", "slot",
+static const char *const setting_keys[] = { "scale", "fullscreen", "vsync", "frame-delay", "statistics", "slot", "menu-start",
                                             "smoothing" };
 
 const char *nmd_sdl_setting_key(int i)
@@ -1148,6 +1278,7 @@ bool nmd_sdl_get_setting(nmd_sdl *s, const char *key, char *value, size_t size)
     else if (!strcmp(key, "vsync"))       v = s->vsync;
     else if (!strcmp(key, "frame-delay")) v = s->fd_on;
     else if (!strcmp(key, "statistics"))  v = s->hud_mode == 2 ? 1 : s->hud_mode == 1 ? 2 : 0;   /* saved: 1 full (as before), 2 compact */
+    else if (!strcmp(key, "menu-start"))  v = s->menu_start_tap;
     else if (!strcmp(key, "slot"))        v = s->save_slot ? s->save_slot : 1;
     else if (!strcmp(key, "smoothing"))   v = nmd_get_smoothing();
     else return false;
@@ -1165,8 +1296,9 @@ bool nmd_sdl_apply_setting(nmd_sdl *s, const char *key, const char *value)
     else if (!strcmp(key, "vsync"))       { s->vsync = v != 0; update_vsync(s); }
     else if (!strcmp(key, "frame-delay")) s->fd_on = v != 0;
     else if (!strcmp(key, "statistics"))  s->hud_mode = v == 1 ? 2 : v == 2 ? 1 : 0;
+    else if (!strcmp(key, "menu-start"))  s->menu_start_tap = v != 0;
     else if (!strcmp(key, "slot"))        { if (v < 1 || v > SAVE_SLOTS) return false; s->save_slot = (int)v; }
-    else if (!strcmp(key, "smoothing"))   { if (v < 0 || v > 7) return false; nmd_set_smoothing((int)v); }
+    else if (!strcmp(key, "smoothing"))   { if (v < 0 || v > 8) return false; nmd_set_smoothing((int)v); }
     else return false;
     return true;
 }
