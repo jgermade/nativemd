@@ -1076,7 +1076,8 @@ static void draw_menu(nmd_sdl *s)
             fa = 1;
             if (pb > 0) {                               /* the bar's ground, for reading it on the game */
                 SDL_SetRenderDrawColor(r, 10, 12, 24, (Uint8)(170 * pb));
-                SDL_FRect band = { cx - pad * 0.5f, ltop, colw + pad, lbot - ltop };
+                float bx = (cx - pad * 0.5f) * (1 - pb), bw = (colw + pad) + ((float)ow - colw - pad) * pb;   /* to the window's width */
+                SDL_FRect band = { bx, ltop, bw, lbot - ltop };
                 SDL_RenderFillRectF(r, &band);
             }
             SETC(245, 245, 250, 255);                   /* the white lines */
