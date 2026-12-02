@@ -47,12 +47,13 @@ hud_font *hud_font_get(SDL_Renderer *r, hud_font *f, int px)
     if (f && f->px == px) return f;
     hud_font_free(f);
     f = calloc(1, sizeof *f);
-    unsigned char *alpha = calloc(ATLAS, ATLAS);
-    uint32_t *argb = malloc(ATLAS * ATLAS * 4);
+    int A = px <= 40 ? ATLAS : px <= 90 ? ATLAS * 2 : ATLAS * 4;   /* the atlas: big text needs more */
+    unsigned char *alpha = calloc((size_t)A, (size_t)A);
+    uint32_t *argb = malloc((size_t)A * (size_t)A * 4);
     stbtt_fontinfo info;
     stbtt_pack_context pc;
     if (!f || !alpha || !argb || !stbtt_InitFont(&info, nmd_inter_medium, 0) ||
-        !stbtt_PackBegin(&pc, alpha, ATLAS, ATLAS, 0, 1, NULL)) {
+        !stbtt_PackBegin(&pc, alpha, A, A, 0, 1, NULL)) {
         free(alpha); free(argb); free(f);
         return NULL;
     }
@@ -60,11 +61,11 @@ hud_font *hud_font_get(SDL_Renderer *r, hud_font *f, int px)
     int ok = stbtt_PackFontRange(&pc, nmd_inter_medium, 0, (float)px, FIRST, COUNT, f->chars);
     stbtt_PackEnd(&pc);
     if (ok) {
-        for (int i = 0; i < ATLAS * ATLAS; i++) argb[i] = (uint32_t)alpha[i] << 24 | 0xFFFFFF;
-        f->tex = SDL_CreateTexture(r, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, ATLAS, ATLAS);
+        for (int i = 0; i < A * A; i++) argb[i] = (uint32_t)alpha[i] << 24 | 0xFFFFFF;
+        f->tex = SDL_CreateTexture(r, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, A, A);
     }
     if (f->tex) {
-        SDL_UpdateTexture(f->tex, NULL, argb, ATLAS * 4);
+        SDL_UpdateTexture(f->tex, NULL, argb, A * 4);
         SDL_SetTextureBlendMode(f->tex, SDL_BLENDMODE_BLEND);
         float scale = stbtt_ScaleForPixelHeight(&info, (float)px);
         int asc, desc, gap;
