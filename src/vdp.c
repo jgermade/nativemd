@@ -156,9 +156,15 @@ static void ctrl_write(uint16_t w)
     if (V.code & VDP_CODE_DMA) dma_start();
 }
 
+/* HBlank (status bit 2): set while an HINT handler runs (the HINT is taken as the line's
+ * HBlank starts), clear otherwise (contract, "VDP timing"). Not state: only inside a handler. */
+static bool in_hint;
+void vdp_set_in_hint(bool on) { in_hint = on; }
+
 static uint16_t status(void)
 {
     uint16_t s = VDP_STATUS_EMPTY;
+    if (in_hint) s |= VDP_STATUS_HBLANK;
     if (V.in_vblank || !(V.reg[1] & 0x40)) s |= VDP_STATUS_VBLANK;
     if (V.vint_pending) s |= VDP_STATUS_VINT;
     if (NMD.cfg.video == NMD_VIDEO_PAL) s |= VDP_STATUS_PAL;

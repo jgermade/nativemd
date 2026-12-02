@@ -103,6 +103,18 @@ void wait_vblank(void);
 void wait_until(bool (*cond)(void *user), void *user);
 
 /*
+ * Main code waiting for something inside the frame (contract section 5, "Line waits"):
+ * wait_line yields until the next display line has run (its HINT, if any, taken); the
+ * frame's active display then runs line by line, the game resumed after each, until it
+ * waits for the frame or the display ends (a pending line wait goes on into the next
+ * frame's lines). E.g. a two-player split screen's code waiting for the HINT in the middle
+ * of the screen: wait_line_until(hint_seen, NULL). Frames with a line wait run in the
+ * contract's order even with early display.
+ */
+void wait_line(void);
+void wait_line_until(bool (*cond)(void *user), void *user);
+
+/*
  * A busy wait of `cycles` 68000 cycles with interrupts masked (SR's mask 6 or more: an
  * interrupt handler, or code that raised it), such as a delay loop. Main code otherwise
  * takes no time (docs/contract.md, "Execution model"); this declares time the original

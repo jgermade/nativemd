@@ -90,6 +90,7 @@ static uint32_t entry_pc;
 /* A savestate's resume point (nmd_savestate_load): where the game continues when entry returns. */
 static uint32_t then_pc, then_a7;
 static bool     resume_pending;
+static bool     line_wait;              /* the game yielded in wait_line (see run_one_frame) */
 
 void nmd_shutdown(void)
 {
@@ -97,6 +98,7 @@ void nmd_shutdown(void)
     game_coro = NULL;
     entry_pc = then_pc = then_a7 = 0;
     resume_pending = false;
+    line_wait = false;
     z80_shutdown();
     sound_shutdown();
     free(NMD.rom);
@@ -132,7 +134,12 @@ static bool take_interrupt(unsigned level, uint32_t vector)
     return true;
 }
 
-static void hint_dispatch(void) { (void)take_interrupt(4, HW_VEC_HINT); }
+static void hint_dispatch(void)
+{
+    vdp_set_in_hint(true);
+    (void)take_interrupt(4, HW_VEC_HINT);
+    vdp_set_in_hint(false);
+}
 
 /*
  * A masked VINT stays pending (status bit F stays set) and is taken at the next frame's
@@ -231,6 +238,7 @@ bool machine_resume_pending(void) { return resume_pending; }
 static void apply_resume(void)
 {
     resume_pending = false;
+    line_wait = false;
     coro_destroy(game_coro);
     game_coro = NULL;
     nmd_run_c_reset();
@@ -245,21 +253,59 @@ static void sample_pads(void)
         NMD.io.pad[p] = h->poll_pad ? h->poll_pad(h->user, p, NMD.frame) : 0;
 }
 
+/*
+ * Line waits (wait_line): the game's code waits inside a frame for a display line to pass
+ * (e.g. for the HINT in the middle of the screen). The active display then runs line by
+ * line, the game resumed after each one, until it waits for the frame (wait_vblank) or the
+ * active display ends; a line wait still pending then goes on into the next frame's lines
+ * (the game is not resumed at that frame's start: it is still waiting).
+ */
+
+/* Resume the game's code; false if its main routine returned. */
+static bool resume_game(void)
+{
+    line_wait = false;
+    coro_resume(game_coro);
+    if (coro_done(game_coro)) {
+        NMD.finished = true;
+        return false;
+    }
+    return true;
+}
+
+/* The active display in the contract's order, the game resumed after each line while it
+ * waits for one. False if the game's main routine returned. */
+static bool active_display_with_line_waits(void)
+{
+    unsigned lines = vdp_active_lines();
+    vdp_begin_frame();
+    for (unsigned line = 0; line < lines; line++) {
+        if (vdp_line(line)) hint_dispatch();
+        if (line_wait && !resume_game()) return false;
+    }
+    vdp_end_active();
+    return true;
+}
+
 static void run_one_frame(void)
 {
     if (NMD.stall_frames) {
         /* A frame of a stall: the machine runs on, the game (interrupts included) waits. */
         NMD.stall_frames--;
         vdp_frame(hint_masked);
+    } else if (line_wait) {
+        /* Still waiting for a line from the last frame: this frame's lines first. */
+        if (!active_display_with_line_waits()) return;
+        vblank_interrupt();
     } else {
         /* Game code until its next wait point. */
-        coro_resume(game_coro);
-        if (coro_done(game_coro)) {
-            NMD.finished = true;
-            return;
-        }
+        if (!resume_game()) return;
 
-        if (NMD.cfg.early_display) {
+        if (line_wait) {
+            /* A wait for a line: the contract's order, line by line. */
+            if (!active_display_with_line_waits()) return;
+            vblank_interrupt();
+        } else if (NMD.cfg.early_display) {
             /* This frame's VBlank first, then the active display: the picture shows what
              * the VBlank just sent to the VDP (the console shows it in the next scanout).
              * The game's code and VINTs alternate exactly as in the contract's order. */
@@ -310,6 +356,24 @@ void wait_vblank(void)
 {
     if (!game_coro) nmd_fatal("wait_vblank called outside the game coroutine");
     coro_yield(game_coro);
+}
+
+void wait_line(void)
+{
+    if (!game_coro) nmd_fatal("wait_line called outside the game coroutine");
+    line_wait = true;
+    coro_yield(game_coro);
+}
+
+void wait_line_until(bool (*cond)(void *user), void *user)
+{
+    nmd_trace_poll_begin();
+    while (!cond(user)) {
+        nmd_trace_poll_pause();
+        wait_line();
+        nmd_trace_poll_resume();
+    }
+    nmd_trace_poll_end();
 }
 
 void wait_until(bool (*cond)(void *user), void *user)

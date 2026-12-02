@@ -192,6 +192,14 @@ if(NMD_BUILD_TESTS)
     add_dependencies(test_savestate hello_rom)
     add_test(NAME savestate COMMAND test_savestate ${HELLO_ROM} ${OUT})
 
+    # Line waits (wait_line_until): the main code resumed after each HINT inside the frame.
+    add_executable(test_linewait tests/hello/test_linewait.c tests/hello/hello_game.c)
+    target_link_libraries(test_linewait PRIVATE nativemd)
+    target_include_directories(test_linewait PRIVATE tests/hello)
+    target_compile_options(test_linewait PRIVATE ${NMD_WARNINGS})
+    add_dependencies(test_linewait hello_rom)
+    add_test(NAME linewait COMMAND test_linewait ${HELLO_ROM})
+
     # The encoding of hello.s, checked by disassembling it.
     add_test(NAME hello_disasm
         COMMAND nmd-disasm ${HELLO_ROM} --from 200 --to 500 --sym ${HELLO_SYM} --out ${OUT}/hello.lst)

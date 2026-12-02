@@ -9,6 +9,8 @@
  *
  *   --idle        the game's VBlank wait loop (required: it is where the
  *                 engine runs the rest of the frame)
+ *   --line-wait START:END  a loop where the original code waits inside the frame (e.g. for
+ *                 a mid-screen HINT): each pass yields a display line (wait_line)
  *   --input       pad script, one line per frame: "P1 [P2]" in hex (NMD_PAD_*)
  *   --max-cycles  limit between two waits before giving up (default 50000000)
  *   --native      no oracle: the engine alone, an address without C is fatal
@@ -125,7 +127,7 @@ static void fatal_handler(const char *msg)
 int nmd_hybrid_main(int argc, char **argv, const nmd_game *game)
 {
     const char *rom_path = NULL, *idle = NULL, *input = NULL, *trace_path = NULL, *state_out = NULL, *wav_path = NULL, *pack_dir = NULL;
-    const char *state_in = NULL, *entry = NULL;
+    const char *state_in = NULL, *entry = NULL, *line_wait = NULL;
     const char *syms[4];
     int nsyms = 0;
     uint64_t frames = 0, max_cycles = 0;
@@ -140,6 +142,7 @@ int nmd_hybrid_main(int argc, char **argv, const nmd_game *game)
         const char *a = argv[i], *v = i + 1 < argc ? argv[i + 1] : NULL;
         if      (!strcmp(a, "--frames") && v)     { frames = strtoull(v, NULL, 10); i++; }
         else if (!strcmp(a, "--idle") && v)       { idle = v; i++; }
+        else if (!strcmp(a, "--line-wait") && v)  { line_wait = v; i++; }
         else if (!strcmp(a, "--sym") && v)        {
             if (nsyms == 4) { fprintf(stderr, "more than 4 --sym\n"); return 2; }
             syms[nsyms++] = v; i++;
@@ -255,6 +258,16 @@ int nmd_hybrid_main(int argc, char **argv, const nmd_game *game)
         return 2;
     }
     oracle_set_idle(start, end);
+    if (line_wait) {                                    /* --line-wait START:END */
+        char llo[64], lhi[64] = "";
+        uint32_t ls, le;
+        if (sscanf(line_wait, "%63[^:]:%63s", llo, lhi) != 2 || !oracle_resolve(llo, &ls, NULL, NULL) ||
+            !oracle_resolve(lhi, &le, NULL, NULL)) {
+            fprintf(stderr, "bad --line-wait '%s' (START:END, labels or hex)\n", line_wait);
+            return 2;
+        }
+        oracle_set_line_wait(ls, le);
+    }
     if (state_in) {
         uint32_t pc;
         if (!oracle_resolve(entry, &pc, NULL, NULL)) { fprintf(stderr, "nmd-hybrid: bad --pc '%s'\n", entry); return 2; }

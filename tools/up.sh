@@ -85,7 +85,9 @@ if [ "$GAME" = sonic2 ]; then
         { echo "up: no desktop host: SDL2 not found (make install)" >&2; exit 2; }
     # WaitForVint's loop (s2disasm REV01: tst.b (Vint_routine).w / bne.s at 3388-338E).
     # shellcheck disable=SC2086
-    exec "$W/build-up-engine/nmd-play" "$W/s2/s2built.bin" --sym "$W/s2/s2.sym" --idle 3388:338E ${UP_ARGS:-}
+    # BuildSprites_P2 waits for the two-player HINT (tst.w (Hint_flag).w / bne.s: 16A7A-16A80).
+    exec "$W/build-up-engine/nmd-play" "$W/s2/s2built.bin" --sym "$W/s2/s2.sym" --idle 3388:338E \
+        --line-wait 16A7A:16A80 ${UP_ARGS:-}
 fi
 
 # The ROM (rebuilt bit-perfect from the disassembly), then the game against this engine.

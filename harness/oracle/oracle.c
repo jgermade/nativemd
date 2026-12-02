@@ -65,7 +65,7 @@ static size_t   pad_frames;
 
 /* ---- run control --------------------------------------------------------------- */
 
-typedef enum action { ACT_NONE, ACT_RETURNED, ACT_CALL_C, ACT_IDLE } action;
+typedef enum action { ACT_NONE, ACT_RETURNED, ACT_CALL_C, ACT_IDLE, ACT_LINE } action;
 static action   pending_action;
 static uint32_t action_pc;
 static bool     divert_to_c;      /* hybrid: jump into C when PC has C        */
@@ -90,6 +90,26 @@ static size_t   nsyms;
 /* ------------------------------------------------------------------------ */
 /* Tracing with the oracle's filters                                        */
 /* ------------------------------------------------------------------------ */
+
+/* A line-wait loop (oracle_set_line_wait): main code polling for something inside the
+ * frame; in hybrid runs it yields to the engine for a line (wait_line) on each pass. */
+static uint32_t line_lo, line_hi;
+static bool     have_line, line_armed, line_have_last;
+static nmd_trace_line line_last;
+
+static bool in_line_loop(void)
+{
+    if (!have_line || irq_depth > 0) return false;
+    uint32_t ppc = m68k_get_reg(NULL, M68K_REG_PPC) & 0xFFFFFF;
+    return ppc >= line_lo && ppc < line_hi;
+}
+
+void oracle_set_line_wait(uint32_t lo, uint32_t hi)
+{
+    line_lo = lo & 0xFFFFFF;
+    line_hi = hi & 0xFFFFFF;
+    have_line = true;
+}
 
 static bool in_idle_loop(void)
 {
@@ -118,6 +138,14 @@ static void emit(bool write, unsigned bits, uint32_t addr, uint32_t value)
         idle_last.addr = addr;
         idle_last.value = value;
         idle_have_last = true;
+    }
+    if (!write && in_line_loop()) {                     /* the line wait's polls, collapsed too */
+        if (line_have_last && line_last.bits == bits && line_last.addr == addr && line_last.value == value)
+            return;
+        line_last.bits = bits;
+        line_last.addr = addr;
+        line_last.value = value;
+        line_have_last = true;
     }
     nmd_trace_access(NMD_TRACE_M68K, write, bits, addr, value);
 }
@@ -362,6 +390,8 @@ static void on_instr(unsigned int pc)
 
     bool in_idle = have_idle && pc >= idle_lo && pc < idle_hi;
     if (have_idle && irq_depth == 0 && !in_idle) idle_have_last = false;
+    bool in_line = have_line && pc >= line_lo && pc < line_hi;
+    if (have_line && irq_depth == 0 && !in_line) line_have_last = false;
     if (coverage && pc / 2 < coverage_words) coverage[pc / 2] = 1;
     for (size_t i = 0; i < ncaptures; i++)
         if (captures[i].addr == pc && captures[i].count < capture_max &&
@@ -380,6 +410,14 @@ static void on_instr(unsigned int pc)
     } else if (irq_depth == 0) {
         idle_armed = false;
     }
+    if (in_line && irq_depth == 0) {                    /* each pass after the first: a line */
+        if (pc == line_lo) {
+            if (line_armed) { line_armed = false; park(ACT_LINE, pc); return; }
+            line_armed = true;
+        }
+    } else if (irq_depth == 0) {
+        line_armed = false;
+    }
 }
 
 /* ------------------------------------------------------------------------ */
@@ -395,6 +433,7 @@ void oracle_setup(void)
     reset_started = false;
     min_sp = stack_top;
     have_idle = idle_have_last = in_exception = clr_read_pending = false;
+    have_line = line_armed = line_have_last = false;
     irq_depth = 0;
     cpu_writing = false;
     nmd_set_cpu_origin(cpu_origin);
@@ -662,6 +701,14 @@ static bool run_routine(uint32_t addr, bool irq, uint64_t max_cycles, bool diver
             uint32_t a7 = (uint32_t)m68k_get_reg(NULL, M68K_REG_A7);
             m68k_set_reg(M68K_REG_PC, rd32_raw(a7) & 0xFFFFFF);
             m68k_set_reg(M68K_REG_A7, a7 + 4);
+            cycles = 0;
+            continue;
+        }
+        if (a == ACT_LINE) {
+            regs_to_engine();
+            wait_line();
+            regs_from_engine();
+            m68k_set_reg(M68K_REG_PC, at);
             cycles = 0;
             continue;
         }

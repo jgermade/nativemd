@@ -114,7 +114,7 @@ static void fatal_handler(const char *msg)
 
 int nmd_play_main(int argc, char **argv, const nmd_game *game, const char *default_idle)
 {
-    const char *pack_dir = NULL, *rom_path = NULL, *idle = default_idle, *syms[4];
+    const char *pack_dir = NULL, *rom_path = NULL, *idle = default_idle, *syms[4], *line_wait = NULL;
     int nsyms = 0, scale = 3;
     bool fullscreen = false, vsync = true, overseas = true;
     nmd_video video = NMD_VIDEO_NTSC;
@@ -127,6 +127,7 @@ int nmd_play_main(int argc, char **argv, const nmd_game *game, const char *defau
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i], *v = i + 1 < argc ? argv[i + 1] : NULL;
         if      (!strcmp(a, "--idle") && v)       { idle = v; i++; }
+        else if (!strcmp(a, "--line-wait") && v)  { line_wait = v; i++; }
         else if (!strcmp(a, "--sym") && v)        {
             if (nsyms == 4) { fprintf(stderr, "more than 4 --sym\n"); return 2; }
             syms[nsyms++] = v; i++;
@@ -152,7 +153,7 @@ int nmd_play_main(int argc, char **argv, const nmd_game *game, const char *defau
     else rom_path = NULL;
     if (!rom_path || !idle) {
         fprintf(stderr, "usage: %s ROM [--region jp|us|eu] [--pal] [--no-vsync] [--scale N] [--fullscreen] "
-                        "[--idle START:END] [--sym FILE] [--frames N] [--max-cycles N] [--native] [--late-display] [--width N] [--mod NAME[=VALUE]]...\n"
+                        "[--idle START:END] [--line-wait START:END] [--sym FILE] [--frames N] [--max-cycles N] [--native] [--late-display] [--width N] [--mod NAME[=VALUE]]...\n"
                         "  --region  jp (60 Hz, Japan), us (60 Hz, default), eu (50 Hz; --pal)\n"
                         "keys: arrows, A/S/D = A/B/C, Z/X/C = X/Y/Z, Enter = Start, P = pause, "
                         "Tab = fast forward, Caps Lock = HUD (FPS, vsync, rate), V = vsync, F = frame delay (both with the HUD on), M = mute, Alt+Enter (Cmd+Enter) = fullscreen, "
@@ -221,6 +222,16 @@ int nmd_play_main(int argc, char **argv, const nmd_game *game, const char *defau
         return 2;
     }
     oracle_set_idle(start, end);
+    if (line_wait) {                                    /* --line-wait START:END */
+        char llo[64], lhi[64] = "";
+        uint32_t ls, le;
+        if (sscanf(line_wait, "%63[^:]:%63s", llo, lhi) != 2 || !oracle_resolve(llo, &ls, NULL, NULL) ||
+            !oracle_resolve(lhi, &le, NULL, NULL)) {
+            fprintf(stderr, "bad --line-wait '%s' (START:END, labels or hex)\n", line_wait);
+            return 2;
+        }
+        oracle_set_line_wait(ls, le);
+    }
     if (!native) oracle_install_hybrid(max_cycles);   /* --native: the engine alone */
     fprintf(stderr, "%s: %zu routine(s) in C, %s; region %s (%s, %s Hz); %s display\n",
             game->name, game->routine_count, native ? "the engine alone" : "the rest as original code", region, overseas ? "overseas" : "domestic",

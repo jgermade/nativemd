@@ -81,6 +81,21 @@ static px pack_pixel(const pack_entry *e, uint8_t pal, uint8_t p, uint8_t pri, u
     return r;
 }
 
+/*
+ * Interlace mode 2 (register 12 bits 1-2 = 11: Sonic 2's two-player screens): 448 lines a
+ * frame in two fields, cells 8x16, a pattern 64 bytes (tile n at n * 64), vertical scroll in
+ * those lines, sprites' Y 10 bits from 256 and their cells 16 lines tall. The picture is the
+ * even field: line L of the output is line 2L (half the vertical detail, no flicker). Art
+ * packs (keyed on 32-byte patterns) are not applied in this mode.
+ */
+static bool im2(void) { return (V.reg[12] & 6) == 6; }
+
+static uint8_t pattern_pixel_im2(unsigned tile, unsigned row, unsigned col)
+{
+    uint8_t b = V.vram[(tile * 64 + row * 4 + (col >> 1)) & 0xFFFF];
+    return (col & 1) ? (b & 0x0F) : (b >> 4);
+}
+
 static uint8_t pattern_pixel(unsigned tile, unsigned row, unsigned col)
 {
     uint8_t b = V.vram[(tile * 32 + row * 4 + (col >> 1)) & 0xFFFF];
@@ -117,19 +132,22 @@ static void draw_plane(unsigned line, int which, px *out, unsigned width)
     }
     unsigned hs = be16(V.vram + ((hs_base + hs_line * 4 + (unsigned)which * 2) & 0xFFFF)) & 0x3FF;
     bool cols = (V.reg[11] & 4) != 0;                   /* two-cell vertical scroll */
-    unsigned wmask = w * 8 - 1, hmask = h * 8 - 1, vs = V.vsram[which] & 0x3FF;
+    bool il = im2();                                    /* cells 8x16, lines doubled */
+    unsigned csh = il ? 4 : 3, cmask = il ? 15 : 7, vmask = il ? 0x7FF : 0x3FF;
+    unsigned vline = il ? line * 2 : line;
+    unsigned wmask = w * 8 - 1, hmask = (h * 8 << (il ? 1 : 0)) - 1, vs = V.vsram[which] & vmask;
     unsigned off = wide_off(width);
-    bool pack = nmd_pack_active();
+    bool pack = nmd_pack_active() && !il;
     if (pack) pack_set_plane_height((unsigned)which, h * 8);
     for (unsigned x = 0; x < width;) {
         if (cols) {                                     /* past the 20 columns: the nearest one */
             int c = ((int)x - (int)off) >> 4;
-            vs = V.vsram[((c < 0 ? 0 : c > 19 ? 19 : c) * 2 + which) % 40] & 0x3FF;
+            vs = V.vsram[((c < 0 ? 0 : c > 19 ? 19 : c) * 2 + which) % 40] & vmask;
         }
-        unsigned pxl = (x - off - hs) & wmask, pyl = (line + vs) & hmask;
-        uint16_t name = be16(V.vram + ((base + ((pyl >> 3) * w + (pxl >> 3)) * 2) & 0xFFFF));
-        unsigned row = (name & 0x1000) ? 7 - (pyl & 7) : (pyl & 7);
-        const uint8_t *pat = V.vram + (((name & 0x7FFu) * 32 + row * 4) & 0xFFFF);
+        unsigned pxl = (x - off - hs) & wmask, pyl = (vline + vs) & hmask;
+        uint16_t name = be16(V.vram + ((base + ((pyl >> csh) * w + (pxl >> 3)) * 2) & 0xFFFF));
+        unsigned row = (name & 0x1000) ? cmask - (pyl & cmask) : (pyl & cmask);
+        const uint8_t *pat = V.vram + ((il ? (name & 0x3FFu) * 64 + row * 4 : (name & 0x7FFu) * 32 + row * 4) & 0xFFFF);
         uint8_t pal = (uint8_t)(((name >> 13) & 3) * 16), pri = (uint8_t)(name >> 15);
         const pack_entry *e = pack ? pack_lookup(name & 0x7FF, (name >> 13) & 3, (name >> 11) & 3) : NULL;
         /* the rest of this cell (and of a two-cell column) */
@@ -164,6 +182,16 @@ static void draw_window(unsigned line, px *a, unsigned width)
         unsigned wx = x - off;
         bool col_in = right ? wx >= hp : wx < hp;
         if (!row_in && !col_in) continue;
+        if (im2()) {                                    /* 8x16 cells, the even field */
+            unsigned vl = line * 2;
+            uint16_t name = be16(V.vram + ((base + ((vl >> 4) * w + (wx >> 3)) * 2) & 0xFFFF));
+            unsigned row = (name & 0x1000) ? 15 - (vl & 15) : (vl & 15);
+            unsigned col = (name & 0x0800) ? 7 - (wx & 7) : (wx & 7);
+            uint8_t p = pattern_pixel_im2(name & 0x3FF, row, col);
+            px r = { (uint8_t)(p ? ((name >> 13) & 3) * 16 + p : 0), (uint8_t)(name >> 15), 0, 0, 0 };
+            a[x] = r;
+            continue;
+        }
         uint16_t name = be16(V.vram + ((base + ((line >> 3) * w + (wx >> 3)) * 2) & 0xFFFF));
         a[x] = cell_pixel(name, wx, line);
     }
@@ -186,12 +214,14 @@ static void draw_sprites(unsigned line, px *out, px *under, unsigned width)
     bool view_full = false;                             /* the line's limits reached */
     int off = (int)wide_off(width);                     /* a wide picture: the view's offset */
     unsigned index = 0, on_line = 0, dots = 0;
-    bool nonzero_x = false, masked = false, pack = nmd_pack_active();
+    bool il = im2();                                    /* interlace mode 2: the even field */
+    unsigned vline = il ? line * 2 : line, ch = il ? 16 : 8;
+    bool nonzero_x = false, masked = false, pack = nmd_pack_active() && !il;
     memset(out, 0, width * sizeof *out);
     if (under) memset(under, 0, width * sizeof *under);
     for (unsigned n = 0; n < max_total; n++) {
         const uint8_t *e = V.vram + ((sat + index * 8) & 0xFFFF);
-        int y = (int)(be16(e) & 0x3FF) - 128;
+        int y = il ? (int)(be16(e) & 0x3FF) - 256 : (int)(be16(e) & 0x3FF) - 128;
         unsigned hcells = ((e[2] >> 2) & 3) + 1, vcells = (e[2] & 3) + 1;
         unsigned link = e[3] & 0x7F;
         uint16_t name = be16(e + 4);
@@ -200,15 +230,15 @@ static void draw_sprites(unsigned line, px *out, px *under, unsigned width)
         int sw = (int)hcells * 8, side = off;
         bool in_side = (vx + sw > -side && vx + sw <= 0) || (vx >= 320 && vx < 320 + side);
         bool counts = width <= 320 || xraw == 0 || !in_side;   /* X = 0: a mask */
-        if ((int)line >= y && (int)line < y + (int)vcells * 8 && !(counts && view_full)) {
+        if ((int)vline >= y && (int)vline < y + (int)(vcells * ch) && !(counts && view_full)) {
             if (counts && ++on_line > max_line) {       /* sprite overflow */
                 view_full = true;
                 goto next;
             }
             if (xraw == 0 && nonzero_x) masked = true;  /* X = 0 masks the rest of the line */
             if (xraw != 0) nonzero_x = true;
-            unsigned sy = line - (unsigned)y;
-            unsigned row = (name & 0x1000) ? vcells * 8 - 1 - sy : sy;
+            unsigned sy = vline - (unsigned)y;
+            unsigned row = (name & 0x1000) ? vcells * ch - 1 - sy : sy;
             for (unsigned sx = 0; sx < hcells * 8; sx++) {
                 if (counts) {
                     if (dots >= max_dots) { view_full = true; break; }   /* dot overflow */
@@ -223,8 +253,9 @@ static void draw_sprites(unsigned line, px *out, px *under, unsigned width)
                     dst = &under[x];
                 }
                 unsigned col = (name & 0x0800) ? hcells * 8 - 1 - sx : sx;
-                unsigned tile = (name & 0x7FF) + (col >> 3) * vcells + (row >> 3);
-                uint8_t p = pattern_pixel(tile, row & 7, col & 7);
+                unsigned tile = il ? (name & 0x3FF) + (col >> 3) * vcells + (row >> 4)
+                                   : (name & 0x7FF) + (col >> 3) * vcells + (row >> 3);
+                uint8_t p = il ? pattern_pixel_im2(tile, row & 15, col & 7) : pattern_pixel(tile, row & 7, col & 7);
                 const pack_entry *pe = pack ? pack_lookup(tile, (name >> 13) & 3, (name >> 11) & 3) : NULL;
                 if (pe) {
                     px q = pack_pixel(pe, (uint8_t)(((name >> 13) & 3) * 16), p, (uint8_t)(name >> 15), row & 7, col & 7, NMD_PACK_SPRITES, 0, -1, -1);
