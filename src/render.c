@@ -50,10 +50,16 @@ static int smoothing;                                   /* nmd_set_smoothing: 0 
 /* A plane cell's place, for a pattern's variants (pack.c hashes it). */
 static unsigned cell_place(unsigned cx, unsigned cy, unsigned which) { return (cx & 0xFF) | (cy & 0xFF) << 8 | which << 16; }
 
+/* A pixel of this line came through the art pack (pack_pixel): the line is composed with
+ * blending; a line without one takes the plain path (the same picture, much cheaper), so a
+ * pack whose tiles are not on screen costs nothing. */
+static bool line_packed;
+
 static px pack_pixel(const pack_entry *e, uint8_t pal, uint8_t p, uint8_t pri, unsigned row, unsigned col,
                      unsigned layer, unsigned place, int ax, int ay)   /* place: cell_place; (ax, ay): plane pixel or -1 */
 {
     px r = { 0, pri, 0, (uint8_t)((pack_entry_hblend(e) & layer) != 0), 0, 0 };
+    line_packed = true;
     unsigned alpha;
     if (pack_entry_has_image(e)) {
         alpha = pack_entry_alpha(e, 0);
@@ -607,12 +613,13 @@ void vdp_render_line(unsigned line)
     }
     px a[NMD_FB_WIDTH], b[NMD_FB_WIDTH], s[NMD_FB_WIDTH], s2[NMD_FB_WIDTH];
     bool pack = nmd_pack_active();
+    line_packed = false;
     draw_plane(line, 1, b, width);
     draw_plane(line, 0, a, width);
     draw_window(line, a, width);
     draw_sprites(line, s, pack ? s2 : NULL, width);
     if (smoothing) keep_layers(line, width, b, a, s, pack ? s2 : NULL, backdrop);
-    if (pack) compose_blended(row, width, a, b, s, s2, backdrop);
+    if (pack && line_packed) compose_blended(row, width, a, b, s, s2, backdrop);
     else for (unsigned x = 0; x < width; x++) {
         const px *top;
         if      (s[x].col && s[x].pri) top = &s[x];

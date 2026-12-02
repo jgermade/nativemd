@@ -116,6 +116,11 @@ void nmd_pack_clear(void)
  * any line, then the exact flip over any flip. */
 static const pack_entry *find(const uint8_t *pattern, int palette, int flip)
 {
+    /* A blank tile (every pixel index 0) is shared by everything (the planes' empty cells,
+     * sprites' gaps): never overridden, else an entry for an art's blank tile would take
+     * every empty cell on screen through the pack's slow path. */
+    static const uint8_t blank[32];
+    if (!memcmp(pattern, blank, 32)) return NULL;
     const pack_entry *best = NULL;
     int best_score = 0;
     for (size_t i = 0; i < count; i++) {

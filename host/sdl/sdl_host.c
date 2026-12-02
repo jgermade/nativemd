@@ -7,6 +7,9 @@
  * VSync: with the display's refresh within 1.5 % of the game's rate, presenting with
  * VSync paces the game (no tearing, no drift beyond that 1.5 %); at other refresh rates
  * (144 Hz, 50 Hz...) VSync only avoids tearing and the clock keeps the game's own rate.
+ * A present that returns without waiting (macOS does not wait for a window that is hidden,
+ * occluded or on another desktop) would let the game run as fast as it can: a frame that
+ * comes well before the refresh period is held by the clock instead.
  * The frame rate reached and the most the machine could run (the engine's time per frame,
  * waits excluded) show in the title; with Caps Lock on, a HUD drawn at the window's
  * resolution (Inter, antialiased: hud_text.c) shows them with the region and
@@ -19,8 +22,10 @@
  * Sound: the engine's samples (48 kHz stereo) go to an SDL audio queue (the device's own
  * buffer: 256 samples, ~5 ms). The engine makes a frame's sound at once (16.7 ms), so the
  * queue must hold that and a margin: it aims at 20 ms to start with (NMD_AUDIO_MS in the
- * environment sets another start) and at 5 ms more each time it runs dry (up to 60): each
- * machine settles at the lowest depth it keeps without gaps. The video pacing and the
+ * environment sets another start) and at 5 ms more each time it runs dry (up to 60), and
+ * 5 ms less after 15 s without a gap (down to the start): each machine settles at the
+ * lowest depth it keeps without gaps, and a burst of gaps (a hitch, the window moved to
+ * another desktop) does not keep the latency up for good. The video pacing and the
  * sound card's clock differ slightly, so each frame's samples are stretched or squeezed by
  * up to 0.5 % (linear) toward that depth, which no one hears; a queue that ran dry is
  * refilled with that much silence, and one far too deep (after a hitch) skips a frame's
@@ -90,6 +95,8 @@ struct nmd_sdl {
     unsigned            audio_dry, audio_dropped;
     double              audio_ms, audio_min_ms, audio_min_shown;   /* queue depth */
     double              audio_target_s;  /* depth aimed at: starts low, +5 ms at each gap */
+    double              audio_base_s;    /* the starting depth (the lowest aimed at) */
+    uint64_t            audio_calm_t;    /* the last gap or step down (performance counter) */
     unsigned            audio_device_samples;
     /* Frame delay (VSync pacing): wait after each refresh, then sample the pad and compute. */
     bool                fd_on;
@@ -99,6 +106,9 @@ struct nmd_sdl {
     unsigned            fd_cost_i, fd_misses, fd_good;
     uint64_t            fd_vblank;           /* when the last present returned */
     uint64_t            fd_upload;           /* this frame's texture upload (counter ticks) */
+    uint64_t            present_ticks;       /* the last SDL_RenderPresent's time (counter ticks) */
+    bool                unwaited;            /* VSync pacing, but presents do not wait: the clock */
+    unsigned            unwaited_streak;     /* frames in a row well inside the period */
     /* The menu. */
     bool                menu_open, hud_forced, suppress_pad;
     bool                menu_bar;            /* the selected option alone, at the bottom */
@@ -117,6 +127,7 @@ struct nmd_sdl {
 #define AUDIO_DEPTH_S  0.02          /* queue depth aimed at, to start with (NMD_AUDIO_MS) */
 #define AUDIO_DEPTH_STEP_S 0.005     /* added at each gap (the queue ran dry) */
 #define AUDIO_DEPTH_MAX_S  0.06
+#define AUDIO_CALM_S   15.0          /* this long without a gap: the depth 5 ms lower */
 #define AUDIO_DEVICE_SAMPLES 256     /* the device's buffer (~5 ms at 48 kHz) */
 #define AUDIO_MAX_ADJ  0.005         /* most a frame's samples are stretched or squeezed */
 
@@ -734,7 +745,9 @@ static void draw(nmd_sdl *s, const uint32_t *argb, int width, int height)
     if (s->menu_open) draw_menu(s);
     else if (s->save_msg[0] && SDL_GetPerformanceCounter() < s->save_msg_until) draw_toast(s);
     s->fd_upload = SDL_GetPerformanceCounter() - t0;
+    uint64_t tp = SDL_GetPerformanceCounter();
     SDL_RenderPresent(s->renderer);
+    s->present_ticks = SDL_GetPerformanceCounter() - tp;   /* how long it waited (VSync) */
 }
 
 static void pace(nmd_sdl *s, const uint32_t *argb, int width, int height);
@@ -821,6 +834,24 @@ static void pace(nmd_sdl *s, const uint32_t *argb, int width, int height)
     }
     if (ff) { s->next = now; return; }
     if (s->vsync_paces) {                               /* SDL_RenderPresent waited for it */
+        /* Unless it does not (macOS: the window hidden, occluded, on another desktop):
+         * three frames in a row well inside the refresh period, and the clock holds each
+         * frame to the period until a present waits again. */
+        double period = s->display_hz > 0 ? 1.0 / s->display_hz : s->frame_s;
+        bool fast = s->fd_vblank && now - s->fd_vblank < (uint64_t)(period * 0.85 * (double)freq);
+        s->unwaited_streak = fast ? s->unwaited_streak + 1 : 0;
+        if (s->unwaited && s->present_ticks > (uint64_t)(period * 0.25 * (double)freq)) s->unwaited = false;
+        else if (s->unwaited_streak >= 3) s->unwaited = true;
+        if (s->unwaited) {
+            uint64_t until = s->fd_vblank + (uint64_t)(period * (double)freq);
+            while ((now = SDL_GetPerformanceCounter()) < until) {
+                uint64_t left_ms = (until - now) * 1000 / freq;
+                if (left_ms > 2) SDL_Delay((uint32_t)(left_ms - 1));
+            }
+            s->fd_vblank = now;
+            s->next = 0;
+            return;
+        }
         s->next = 0;
         frame_delay(s, now);
         return;
@@ -848,9 +879,19 @@ static void push_audio(void *user, const int16_t *in, size_t frames)
         s->audio_dropped++;
         return;
     }
+    uint64_t now = SDL_GetPerformanceCounter(), freq = SDL_GetPerformanceFrequency();
+    if (!s->audio_live || !s->audio_calm_t) s->audio_calm_t = now;
+    else if (now - s->audio_calm_t > (uint64_t)(AUDIO_CALM_S * (double)freq) &&
+             s->audio_target_s > s->audio_base_s + 1e-9) {   /* calm for a while: back down */
+        s->audio_target_s -= AUDIO_DEPTH_STEP_S;
+        if (s->audio_target_s < s->audio_base_s) s->audio_target_s = s->audio_base_s;
+        depth = s->audio_rate * s->audio_target_s;
+        s->audio_calm_t = now;
+    }
     if (queued == 0) {                                  /* ran dry (or starting): that much silence */
         if (s->audio_live) {
             s->audio_dry++;
+            s->audio_calm_t = now;
             if (s->audio_target_s + AUDIO_DEPTH_STEP_S <= AUDIO_DEPTH_MAX_S + 1e-9) {
                 s->audio_target_s += AUDIO_DEPTH_STEP_S;            /* this machine needs more */
                 depth = s->audio_rate * s->audio_target_s;
@@ -903,6 +944,7 @@ static void open_audio(nmd_sdl *s)
     s->audio_target_s = AUDIO_DEPTH_S;
     const char *ms = getenv("NMD_AUDIO_MS");                /* a starting depth of one's own */
     if (ms && atoi(ms) >= 5 && atoi(ms) <= 200) s->audio_target_s = atoi(ms) / 1000.0;
+    s->audio_base_s = s->audio_target_s;
     SDL_PauseAudioDevice(s->audio, 0);
 }
 
