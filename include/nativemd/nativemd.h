@@ -142,6 +142,14 @@ unsigned nmd_framebuffer_stride(void);
  * next frame (or nmd_render_again). nmd_framebuffer then gives the scaled picture
  * (nmd_get_render_scale x the console's size). Not machine state.
  */
+/*
+ * Overlay tiles: up to 8 inclusive ranges of VRAM tile numbers whose sprites a host draws
+ * over its menu (a game's HUD: score, lives). nmd_overlay_mask: the last frame's pixels a
+ * sprite of those tiles drew (one byte a console pixel, rows NMD_FB_STRIDE; 1 = HUD), or
+ * NULL with no ranges. A picture option: not machine state.
+ */
+void     nmd_set_overlay_tiles(const uint16_t (*ranges)[2], int n);
+const uint8_t *nmd_overlay_mask(void);
 void     nmd_set_smoothing(int mode);
 int      nmd_get_smoothing(void);
 unsigned nmd_get_render_scale(void);

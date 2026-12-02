@@ -131,6 +131,9 @@ typedef struct nmd_game {
     const nmd_option  *options;        /* the player's options (mods); may be none */
     size_t             option_count;
     const char      *(*resume)(nmd_resume *r);   /* savestates; NULL: none */
+    /* Where the game is now, for a savestate slot's caption ("Green Hill Zone, act 1"),
+     * written into out (at most size bytes); NULL: none. Reads only (nmd_ram). */
+    void             (*place)(char *out, size_t size);
 } nmd_game;
 
 /* Parse the header of a ROM image. Returns false if the image is too small. */

@@ -215,8 +215,29 @@ static void draw_window(unsigned line, px *a, unsigned width)
  * translucent one there (the VDP keeps only the first sprite's pixel; a see-through sprite
  * shows the sprite behind it), if that one is opaque: two translucent ones (an object's
  * pieces overlapping) would blend twice, a seam (the shield's middle column). */
+/*
+ * Overlay tiles (nmd_set_overlay_tiles): the game's tile ranges whose sprites are drawn over
+ * the host's menu (a game's HUD). Each line marks the pixels such a sprite gives the top
+ * sprite layer (ov_mask); nmd_overlay_mask returns them.
+ */
+static uint16_t ov_range[8][2];
+static int ov_ranges;
+static uint8_t ov_mask[NMD_FB_HEIGHT][NMD_FB_WIDTH];
+void nmd_set_overlay_tiles(const uint16_t (*ranges)[2], int n)
+{
+    ov_ranges = n < 0 ? 0 : n > 8 ? 8 : n;
+    for (int i = 0; i < ov_ranges; i++) { ov_range[i][0] = ranges[i][0]; ov_range[i][1] = ranges[i][1]; }
+}
+const uint8_t *nmd_overlay_mask(void) { return ov_ranges ? &ov_mask[0][0] : NULL; }
+static bool ov_tile(unsigned tile)
+{
+    for (int i = 0; i < ov_ranges; i++) if (tile >= ov_range[i][0] && tile <= ov_range[i][1]) return true;
+    return false;
+}
+
 static void draw_sprites(unsigned line, px *out, px *under, unsigned width)
 {
+    if (ov_ranges && line < NMD_FB_HEIGHT) memset(ov_mask[line], 0, NMD_FB_WIDTH);
     bool wide = h40();
     unsigned sat = (V.reg[5] & (wide ? 0x7Eu : 0x7Fu)) << 9;
     /* The per-line limits are the VDP's (20 sprites and 320 dots in H40), in a wide picture
@@ -301,7 +322,10 @@ static void draw_sprites(unsigned line, px *out, px *under, unsigned width)
                     /* nothing drawn: the slot stays free; translucent behind translucent (an
                      * object's own pieces overlapping): the first only, as the VDP */
                     q.id = (uint8_t)(4 + (smoothing ? group[index & 127] : index));
-                    if (q.col && !(dst != &out[x] && q.tr)) *dst = q;
+                    if (q.col && !(dst != &out[x] && q.tr)) {
+                        *dst = q;
+                        if (ov_ranges && dst == &out[x] && line < NMD_FB_HEIGHT) ov_mask[line][x] = ov_tile(tile);
+                    }
                 } else if (p) {
                     dst->col = (uint8_t)(((name >> 13) & 3) * 16 + p);
                     dst->pri = (uint8_t)(name >> 15);
@@ -309,6 +333,7 @@ static void draw_sprites(unsigned line, px *out, px *under, unsigned width)
                     dst->fx = 0;
                     dst->argb = 0;
                     dst->id = (uint8_t)(4 + (smoothing ? group[index & 127] : index));
+                    if (ov_ranges && dst == &out[x] && line < NMD_FB_HEIGHT) ov_mask[line][x] = ov_tile(tile);
                 }
             }
         }

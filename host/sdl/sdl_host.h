@@ -36,6 +36,8 @@ void     nmd_sdl_set_options(nmd_sdl *s, const nmd_option *options, size_t count
 /* Savestates in the menu (and F5 / F9): slot N in the file BASE.N.nmsv (e.g. the ROM's path
  * without its extension: next to the ROM). Not called (or NULL): no savestate items. */
 void     nmd_sdl_set_savestates(nmd_sdl *s, const char *base);
+/* The game's place for a slot's caption (nmd_game.place); NULL: none. */
+void     nmd_sdl_set_place(nmd_sdl *s, void (*place)(char *out, size_t size));
 bool     nmd_sdl_quit_requested(const nmd_sdl *s);
 /* Settings kept between runs: keys "scale", "fullscreen", "vsync", "frame-delay",
  * "statistics", "slot" (nmd_sdl_setting_key(0..), NULL past the last), values as integers. */
