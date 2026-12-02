@@ -544,12 +544,14 @@ static void finish(void)
                     unsigned n = 0;
                     for (int h = 0; h < 2 && !n; h++)
                         for (int v = 2; v < 4 && !n; v++)
-                            if (c[h] == c[v] && c[h] != me) {
-                                d = c[h];
-                                n = 2 + (c[1 - h] == d) + (c[5 - v] == d);
+                            if (c[h] == c[v] && c[h] != me &&
+                                col[ny[v]][nx[h]] == c[h]) {    /* and the corner between them: */
+                                d = c[h];                       /* a step of a larger region, */
+                                n = 2 + (c[1 - h] == d) + (c[5 - v] == d);   /* not a detail */
                             }
                     if (!n || n == 4) continue;                  /* n 4: a lone pixel, kept */
-                    row[x] = blend(d, me, n >= 3 ? 128 : 89);
+                    bool sprite = e >= 4;                       /* characters, objects: lighter */
+                    row[x] = blend(d, me, n >= 3 ? (sprite ? 102 : 128) : (sprite ? 64 : 89));
                     continue;
                 }
                 unsigned n = 0, sum[3] = { 0, 0, 0 };
