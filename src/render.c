@@ -65,10 +65,13 @@ static px pack_pixel(const pack_entry *e, uint8_t pal, uint8_t p, uint8_t pri, u
         uint32_t s = pack_entry_streak(e, place, ax, ay);
         if (s >> 24) {                                  /* a drop over it */
             unsigned sa = s >> 24;
-            uint32_t under = r.col ? rgb(V.cram[r.col]) : 0xFF000000u;
-            uint32_t c = 0xFF000000u;
-            for (int sh = 0; sh < 24; sh += 8)
-                c |= (uint32_t)((((s >> sh) & 0xFF) * sa + ((under >> sh) & 0xFF) * (r.col ? 255 - sa : 0) + 127) / 255) << sh;
+            uint32_t c = 0xFF000000u | (s & 0xFFFFFFu);      /* nothing under it: the drop's colour */
+            if (r.col) {                                /* over the tile's pixel: blended */
+                uint32_t under = rgb(V.cram[r.col]);
+                c = 0xFF000000u;
+                for (int sh = 0; sh < 24; sh += 8)
+                    c |= (uint32_t)((((s >> sh) & 0xFF) * sa + ((under >> sh) & 0xFF) * (255 - sa) + 127) / 255) << sh;
+            }
             if (!r.col) r.col = (uint8_t)(pal + 1);
             r.argb = c;
             if (sa > alpha) alpha = sa;
