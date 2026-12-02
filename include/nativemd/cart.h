@@ -119,6 +119,12 @@ typedef struct nmd_resume {
  * program's routine table (the entry at 0000 and, with interrupts, 0038), if any.
  * The ROM image itself is supplied by the user at run time (never shipped).
  */
+typedef struct nmd_counter {
+    uint32_t icon[16 * 24];
+    int      w, h;
+    int      value;
+} nmd_counter;
+
 typedef struct nmd_game {
     const char        *name;
     const nmd_routine *routines;
@@ -134,6 +140,14 @@ typedef struct nmd_game {
     /* Where the game is now, for a savestate slot's caption ("Green Hill Zone, act 1"),
      * written into out (at most size bytes); NULL: none. Reads only (nmd_ram). */
     void             (*place)(char *out, size_t size);
+    /* The place drawn the game's own way (Sonic 1: its title card), for the host's menu:
+     * 0xAARRGGBB pixels at the console's resolution, at most max_w x max_h, its size in *w,
+     * *h; false: none (the host writes the place). Reads only. */
+    bool             (*place_image)(uint32_t *argb, int max_w, int max_h, int *w, int *h);
+    /* Counters shown with a savestate slot (Sonic 1: lives, continues): up to max, each an
+     * icon (0xAARRGGBB, at most 16 x 24, the console's pixels) and a value; returns how many.
+     * Reads only; NULL: none. */
+    int              (*counters)(struct nmd_counter *out, int max);
 } nmd_game;
 
 /* Parse the header of a ROM image. Returns false if the image is too small. */

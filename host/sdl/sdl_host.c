@@ -72,7 +72,7 @@
 #include "sdl_host.h"
 #include "hud_text.h"
 
-#define SAVE_SLOTS_MAX 5
+#define SAVE_SLOTS_MAX 4
 #define THUMB_W 160                  /* a slot's picture: the console's 320 x 224, halved */
 #define THUMB_H 112
 struct nmd_sdl {
@@ -141,14 +141,20 @@ struct nmd_sdl {
     char                save_msg[224];       /* the last save / load's outcome */
     uint64_t            save_msg_until;      /* while playing: shown until (performance counter) */
     void              (*place)(char *out, size_t size);   /* the game's place (nmd_sdl_set_place) */
+    bool              (*place_image)(uint32_t *argb, int max_w, int max_h, int *w, int *h);
+    SDL_Texture        *place_tex;           /* the place as the game draws it, read when the menu opens */
+    int               (*counters)(nmd_counter *out, int max);   /* nmd_sdl_set_counters */
+    SDL_Texture        *slot_icon[SAVE_SLOTS_MAX + 1][2];   /* each slot's counters: icon, value */
+    int                 slot_icon_w[SAVE_SLOTS_MAX + 1][2], slot_icon_h[SAVE_SLOTS_MAX + 1][2];
+    int                 slot_value[SAVE_SLOTS_MAX + 1][2], slot_counters[SAVE_SLOTS_MAX + 1];
+    bool                slot_used[SAVE_SLOTS_MAX + 1];   /* a save there (with or without its .thumb) */
+    int                 place_w, place_h;
     SDL_Texture        *slot_tex[SAVE_SLOTS_MAX + 1];      /* each slot's picture (its .thumb), or NULL */
     char                slot_name[SAVE_SLOTS_MAX + 1][64];  /* each slot's place, "" if none */
     bool                slots_read;          /* slot_tex / slot_name read since the menu opened */
     SDL_Texture        *blur_tex;            /* the picture behind the menu, small and blurred */
     int                 blur_w, blur_h;
     hud_font           *font_small;          /* the slots' captions */
-    SDL_Texture        *hud_tex;             /* the game's HUD over the menu (nmd_overlay_mask) */
-    int                 hud_w, hud_h;
     uint64_t            menu_t0;             /* the menu (or its page) shown since: its animation */
     char                shot_path[512];      /* NMD_MENU_SHOT: the menu's picture to save (development) */
     double              shot_age;            /* ... at this age of the menu */
@@ -376,7 +382,7 @@ static void open_first_pad(nmd_sdl *s)
 /* ---- The menu ------------------------------------------------------------------------ */
 enum { M_CONTINUE, M_SCALE, M_FULLSCREEN, M_VSYNC, M_DELAY, M_EARLY, M_STATS, M_OPTION, M_QUIT, M_HEADER,
        M_SLOTS, M_SMOOTH, M_GRAPHICS, M_MODS, M_MENUKEY, M_GAMESTART };
-#define SAVE_SLOTS 5
+#define SAVE_SLOTS 4
 typedef struct { int kind, option; const char *text; } menu_item;
 
 static const char *option_section(const nmd_option *o) { return o->section ? o->section : "Game"; }
@@ -498,6 +504,20 @@ static void thumb_write(nmd_sdl *s, int slot)
             for (int c = 0; c < 3; c++) o[c] = (uint8_t)(n ? sum[c] / n : 0);
         }
     fwrite(px, 1, sizeof px, f);
+    /* then the counters (nmd_game.counters): their number, each: width, height, the value
+     * (16 bits), the icon's ARGB pixels */
+    static nmd_counter c[2];
+    int nc = s->counters ? s->counters(c, 2) : 0;
+    fputc(nc, f);
+    for (int i = 0; i < nc; i++) {
+        uint8_t h4[4] = { (uint8_t)c[i].w, (uint8_t)c[i].h, (uint8_t)(c[i].value >> 8), (uint8_t)c[i].value };
+        fwrite(h4, 1, 4, f);
+        for (int j = 0; j < c[i].w * c[i].h; j++) {
+            uint32_t v = c[i].icon[j];
+            uint8_t q[4] = { (uint8_t)(v >> 24), (uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v };
+            fwrite(q, 1, 4, f);
+        }
+    }
     fclose(f);
 }
 
@@ -508,11 +528,16 @@ static void slots_read(nmd_sdl *s)
     s->slots_read = true;
     for (int k = 1; k <= SAVE_SLOTS_MAX; k++) {
         if (s->slot_tex[k]) { SDL_DestroyTexture(s->slot_tex[k]); s->slot_tex[k] = NULL; }
+        for (int i = 0; i < 2; i++)
+            if (s->slot_icon[k][i]) { SDL_DestroyTexture(s->slot_icon[k][i]); s->slot_icon[k][i] = NULL; }
+        s->slot_counters[k] = 0;
+        s->slot_used[k] = false;
         s->slot_name[k][0] = 0;
         char path[1100], save[1100];
         struct stat st;
         slot_path(s, k, save, sizeof save);
         if (stat(save, &st) != 0) continue;             /* an empty slot (a stale .thumb ignored) */
+        s->slot_used[k] = true;
         thumb_path(s, k, path, sizeof path);
         FILE *f = fopen(path, "rb");
         if (!f) continue;
@@ -531,6 +556,29 @@ static void slots_read(nmd_sdl *s)
                     if (s->slot_tex[k]) SDL_UpdateTexture(s->slot_tex[k], NULL, rgb, w * 3);
                 }
                 free(rgb);
+                int nc = fgetc(f);                      /* the counters (absent in older files) */
+                for (int i = 0; i < nc && i < 2; i++) {
+                    uint8_t h4[4];
+                    static uint32_t icon[16 * 24];
+                    if (fread(h4, 1, 4, f) != 4 || h4[0] > 16 || h4[1] > 24) break;
+                    int iw = h4[0], ih = h4[1];
+                    bool ok = true;
+                    for (int j = 0; j < iw * ih && ok; j++) {
+                        uint8_t q[4];
+                        if (fread(q, 1, 4, f) != 4) ok = false;
+                        else icon[j] = (uint32_t)q[0] << 24 | (uint32_t)q[1] << 16 | (uint32_t)q[2] << 8 | q[3];
+                    }
+                    if (!ok) break;
+                    s->slot_icon[k][i] = SDL_CreateTexture(s->renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, iw, ih);
+                    if (s->slot_icon[k][i]) {
+                        SDL_UpdateTexture(s->slot_icon[k][i], NULL, icon, iw * 4);
+                        SDL_SetTextureBlendMode(s->slot_icon[k][i], SDL_BLENDMODE_BLEND);
+                    }
+                    s->slot_icon_w[k][i] = iw;
+                    s->slot_icon_h[k][i] = ih;
+                    s->slot_value[k][i] = h4[2] << 8 | h4[3];
+                    s->slot_counters[k] = i + 1;
+                }
             }
         }
         fclose(f);
@@ -664,7 +712,7 @@ static int menu_next(const menu_item *it, int n, int i, int step)
     return i >= 0 && i < n ? i : -1;
 }
 
-static void menu_close(nmd_sdl *s) { s->menu_open = false; }
+static void menu_close(nmd_sdl *s) { s->menu_open = false; nmd_set_overlay_hidden(false); }
 
 /* The menu opens on its main page, Continue selected; the slots read again. */
 static void menu_open(nmd_sdl *s)
@@ -675,6 +723,20 @@ static void menu_open(nmd_sdl *s)
     s->menu_bar = false;
     s->slots_read = false;
     s->menu_t0 = SDL_GetPerformanceCounter();
+    nmd_set_overlay_hidden(true);                       /* the picture behind without the game's HUD */
+    s->redraw = true;
+    if (s->place_tex) { SDL_DestroyTexture(s->place_tex); s->place_tex = NULL; }
+    static uint32_t img[320 * 160];
+    int w, h;
+    if (s->place_image && s->place_image(img, 320, 160, &w, &h)) {   /* the game's own title */
+        s->place_tex = SDL_CreateTexture(s->renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, w, h);
+        if (s->place_tex) {
+            SDL_UpdateTexture(s->place_tex, NULL, img, w * 4);
+            SDL_SetTextureBlendMode(s->place_tex, SDL_BLENDMODE_BLEND);
+            s->place_w = w;
+            s->place_h = h;
+        }
+    }
 }
 
 /* Seconds since the menu or its page was shown; an ease-out (0-1) of t after delay d over
@@ -850,8 +912,8 @@ static void fit_text(hud_font *f, const char *in, float w, char *out, size_t siz
 }
 
 /*
- * The menu over the blurred, darkened picture (draw: with the game's HUD sharp on it): no
- * panel. At the top, in the middle, the place being played (nmd_game.place). The page's
+ * The menu over the blurred, darkened picture (drawn again without the game's HUD:
+ * nmd_set_overlay_hidden): no panel. At the top, in the middle, the place being played (nmd_game.place). The page's
  * items in a centred column: the selected one between yellow arrows (around its value, or
  * its label for an action); a value is yellow when it is not its default. The slots: five
  * pictures in the console's proportion (each slot's picture when it was saved, or empty),
@@ -883,11 +945,18 @@ static void draw_menu(nmd_sdl *s)
         menu_item it[96];
         int n = menu_items(s, it);
         if (s->menu_sel < 0 || s->menu_sel >= n) s->menu_sel = menu_next(it, n, -1, 1);
-        float lh = hud_line_height(s->font) * 1.35f, pad = (float)px, sl = hud_line_height(s->font_small);
+        float lh = hud_line_height(s->font) * 1.75f, pad = (float)px, sl = hud_line_height(s->font_small);
         char value[64], text[96];
         const char *label;
         /* the place, top centre */
-        if (s->place) {
+        if (s->place_tex) {                             /* the game's title, top left, at its scale */
+            ANIM(0.05);
+            float k = floorf((float)oh / 224.0f / 2.0f);   /* a whole scale, half the game's */
+            if (k < 1) k = 1;
+            SDL_FRect b = { pad, pad + dy, (float)s->place_w * k, (float)s->place_h * k };
+            SDL_SetTextureAlphaMod(s->place_tex, (Uint8)(255 * an));
+            SDL_RenderCopyF(r, s->place_tex, NULL, &b);
+        } else if (s->place) {
             char place[64] = "";
             s->place(place, sizeof place);
             if (place[0]) {                             /* fading in, coming down */
@@ -908,14 +977,14 @@ static void draw_menu(nmd_sdl *s)
         float colw = lw + gap + vw + 2 * arrow;
         bool has_slots = false;
         for (int i = 0; i < n; i++) has_slots |= it[i].kind == M_SLOTS;
-        float sgap = pad * 0.8f, tw = ((float)ow * 0.82f - 4 * sgap) / 5, th;
+        float sgap = pad * 1.2f, tw = ((float)ow * 0.8f - (SAVE_SLOTS - 1) * sgap) / SAVE_SLOTS, th;
         if (tw > (float)oh * 0.2f * 320 / 224) tw = (float)oh * 0.2f * 320 / 224;
         th = tw * 224 / 320;
-        float slots_h = th + sl * 2.5f;                 /* the picture, two lines of place */
+        float slots_h = sl * 1.3f + th + sl * 0.4f + 24.0f * floorf(sl / 12.0f + 0.5f);   /* place, picture, counters */
         int headers = 0;
         for (int i = 0; i < n; i++) headers += it[i].kind == M_HEADER;
         float title_h = s->menu_page ? lh * 1.4f : 0;
-        float h = title_h + (float)(n - (has_slots ? 1 : 0)) * lh + (float)headers * lh * 0.2f + (has_slots ? slots_h + lh * 0.6f : 0);
+        float h = title_h + (float)(n - (has_slots ? 1 : 0)) * lh + (float)headers * lh * 0.2f + (has_slots ? slots_h + lh * 1.2f : 0);
         float y = ((float)oh - h) / 2, cx = ((float)ow - colw) / 2;
         if (y < pad * 2.5f) y = pad * 2.5f;
         if (s->menu_page) {
@@ -934,22 +1003,27 @@ static void draw_menu(nmd_sdl *s)
                 y += lh * 1.2f - dy;
                 continue;
             }
-            if (it[i].kind == M_SLOTS) {                /* five pictures, the place below */
-                y += lh * 0.3f;
-                float x = ((float)ow - (5 * tw + 4 * sgap)) / 2;
+            if (it[i].kind == M_SLOTS) {                /* the slots: the place, the picture, the counters */
+                y += lh * 0.6f;
+                float x = ((float)ow - (SAVE_SLOTS * tw + (SAVE_SLOTS - 1) * sgap)) / 2;
+                float ty = y + sl * 1.3f;                   /* the pictures' top, the place above */
+                float ik = floorf(sl / 12.0f + 0.5f);       /* the icons' scale: about a caption's height */
+                if (ik < 1) ik = 1;
                 for (int k = 1; k <= SAVE_SLOTS; k++, x += tw + sgap) {
-                    SDL_FRect b = { x, y, tw, th };
+                    bool cur = k == s->save_slot;
+                    SETC(cur && sel ? 255 : 200, cur && sel ? 230 : 205, cur && sel ? 90 : 220, 255);
+                    fit_text(s->font_small, s->slot_name[k], tw, text, sizeof text);
+                    text_mid(r, s->font_small, x + tw / 2, y, text);
+                    SDL_FRect b = { x, ty, tw, th };
                     if (s->slot_tex[k]) {
                         SDL_SetTextureAlphaMod(s->slot_tex[k], (Uint8)(255 * an));
                         SDL_RenderCopyF(r, s->slot_tex[k], NULL, &b);
-                    }
-                    else {
+                    } else {
                         SETC(20, 22, 34, 200);
                         SDL_RenderFillRectF(r, &b);
                         SETC(120, 130, 150, 255);
-                        text_mid(r, s->font_small, x + tw / 2, y + (th - sl) / 2, "empty");
+                        text_mid(r, s->font_small, x + tw / 2, ty + (th - sl) / 2, s->slot_used[k] ? "saved" : "empty");
                     }
-                    bool cur = k == s->save_slot;
                     float t = cur && sel ? 3.0f : 1.0f;
                     if (cur && sel) SETC(255, 230, 90, 255);
                     else if (cur) SETC(200, 205, 220, 200);
@@ -962,48 +1036,44 @@ static void draw_menu(nmd_sdl *s)
                     snprintf(num, sizeof num, "%d", k);
                     SETC(245, 245, 250, 255);
                     hud_text_draw(r, s->font_small, b.x + sl * 0.3f, b.y + sl * 0.1f, num);
-                    /* the place below: one line, or two at its ", " (the zone, the act) */
-                    char l1[64], l2[64] = "";
-                    snprintf(l1, sizeof l1, "%s", s->slot_name[k]);
-                    char *comma = strstr(l1, ", ");
-                    if (comma && hud_text_width(s->font_small, l1) > tw) { snprintf(l2, sizeof l2, "%s", comma + 2); *comma = 0; }
-                    SETC(cur && sel ? 255 : 200, cur && sel ? 230 : 205, cur && sel ? 90 : 220, 255);
-                    fit_text(s->font_small, l1, tw, text, sizeof text);
-                    text_mid(r, s->font_small, x + tw / 2, y + th + sl * 0.3f, text);
-                    if (l2[0]) {
-                        fit_text(s->font_small, l2, tw, text, sizeof text);
-                        text_mid(r, s->font_small, x + tw / 2, y + th + sl * 1.25f, text);
+                    /* below: the first counter at the left (lives), the second at the right
+                     * (continues): its icon and its number */
+                    float cy = ty + th + sl * 0.4f;
+                    for (int c = 0; c < s->slot_counters[k] && c < 2; c++) {
+                        float iw = (float)s->slot_icon_w[k][c] * ik, ih = (float)s->slot_icon_h[k][c] * ik;
+                        char v[16];
+                        snprintf(v, sizeof v, "%d", s->slot_value[k][c]);
+                        float nw = hud_text_width(s->font_small, v), gw = sl * 0.3f;
+                        float ix = c == 0 ? x : x + tw - iw - gw - nw;
+                        SDL_FRect ib = { ix, cy, iw, ih };
+                        if (s->slot_icon[k][c]) {
+                            SDL_SetTextureAlphaMod(s->slot_icon[k][c], (Uint8)(255 * an));
+                            SDL_RenderCopyF(r, s->slot_icon[k][c], NULL, &ib);
+                        }
+                        SETC(245, 245, 250, 255);
+                        hud_text_draw(r, s->font_small, ix + iw + gw, cy + (ih - sl) / 2, v);
                     }
                 }
-                y += slots_h + lh * 0.3f - dy;
+                y += slots_h + lh * 0.6f - dy;
                 continue;
             }
             int count = menu_text(s, it[i], &label, value, sizeof value);
             if (!count) {                               /* an action: the label centred */
                 float w = hud_text_width(s->font, label), x = ((float)ow - w) / 2;
-                SETC(245, 245, 250, 255);
+                if (sel) SETC(255, 230, 90, 255);       /* the selected one in yellow */
+                else SETC(245, 245, 250, 255);
                 hud_text_draw(r, s->font, x, y, label);
-                if (sel) {
-                    SETC(255, 230, 90, 255);
-                    hud_text_draw(r, s->font, x - arrow - pad * 0.2f, y, ">");
-                    hud_text_draw(r, s->font, x + w + pad * 0.6f, y, "<");
-                }
                 y += lh - dy;
                 continue;
             }
-            SETC(245, 245, 250, 255);
+            if (sel) SETC(255, 230, 90, 255);           /* the selected one in yellow */
+            else SETC(245, 245, 250, 255);
             hud_text_draw(r, s->font, cx, y, label);
             float vx = cx + colw - arrow - vw;          /* the value, centred in its space */
             bool def = menu_default(s, it[i]);
             if (def) SETC(245, 245, 250, 255);
             else SETC(255, 230, 90, 255);
             text_mid(r, s->font, vx + vw / 2, y, value);
-            if (sel) {                                  /* the arrows beside the value itself */
-                float w = hud_text_width(s->font, value), mx = vx + vw / 2;
-                SETC(255, 230, 90, 255);
-                hud_text_draw(r, s->font, mx - w / 2 - arrow, y, "<");
-                hud_text_draw(r, s->font, mx + w / 2 + pad * 0.6f, y, ">");
-            }
             y += lh - dy;
         }
         an = ease(age, 0.12 + 0.035 * n, 0.22);         /* the note and the keys last */
@@ -1162,33 +1232,6 @@ static void draw_blur(nmd_sdl *s, const uint32_t *argb, int width, int height, i
     SDL_UnlockTexture(s->blur_tex);
 }
 
-/* The game's HUD (its overlay tiles' pixels: nmd_overlay_mask) as a texture of the
- * picture's size, the rest transparent. */
-static void draw_hud_over(nmd_sdl *s, const uint32_t *argb, int width, int height, int k)
-{
-    const uint8_t *mask = nmd_overlay_mask();
-    if (!mask) return;
-    if (width != s->hud_w || height != s->hud_h || !s->hud_tex) {
-        if (s->hud_tex) SDL_DestroyTexture(s->hud_tex);
-        s->hud_tex = SDL_CreateTexture(s->renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, width, height);
-        if (!s->hud_tex) return;
-        SDL_SetTextureBlendMode(s->hud_tex, SDL_BLENDMODE_BLEND);
-        s->hud_w = width;
-        s->hud_h = height;
-    }
-    unsigned stride = nmd_framebuffer_stride();
-    void *pixels;
-    int pitch;
-    if (SDL_LockTexture(s->hud_tex, NULL, &pixels, &pitch) != 0) return;
-    for (int y = 0; y < height; y++) {
-        uint32_t *row = (uint32_t *)((uint8_t *)pixels + (size_t)y * (size_t)pitch);
-        const uint8_t *m = mask + (size_t)(y / k) * NMD_FB_STRIDE;
-        for (int x = 0; x < width; x++)
-            row[x] = m[x / k] ? (argb[(size_t)y * stride + (unsigned)x] | 0xFF000000u) : 0;
-    }
-    SDL_UnlockTexture(s->hud_tex);
-}
-
 static void draw(nmd_sdl *s, const uint32_t *argb, int width, int height)
 {
     unsigned fit = fit_width(s);
@@ -1232,8 +1275,6 @@ static void draw(nmd_sdl *s, const uint32_t *argb, int width, int height)
         SDL_SetRenderDrawColor(s->renderer, 0, 0, 0, (Uint8)(120 * fade));   /* darker, */
         SDL_RenderFillRect(s->renderer, NULL);
         SDL_SetRenderDrawBlendMode(s->renderer, SDL_BLENDMODE_NONE);
-        draw_hud_over(s, argb, width, height, k);       /* the game's HUD sharp over it */
-        if (s->hud_tex) SDL_RenderCopy(s->renderer, s->hud_tex, &src, &dst);
     }
     if (hud_on()) draw_hud(s);                          /* Caps Lock on: the HUD */
     if (s->menu_open) draw_menu(s);
@@ -1317,12 +1358,13 @@ static void frame_delay(nmd_sdl *s, uint64_t now)
 /* Show the frame, handle events and pause, then wait for the frame's time slot. */
 static void pace(nmd_sdl *s, const uint32_t *argb, int width, int height)
 {
-    /* NMD_MENU_SHOT=FRAME:FILE.bmp[:save][:page=1|2][:t=SECONDS] (development: the menu's look
-     * without a display): at that frame (save to slot 1 first), the menu opens; its picture
-     * at that age (0.6 s by default) is saved and the player quits. */
+    /* NMD_MENU_SHOT=FRAME:FILE.bmp[:load=N][:save][:page=1|2][:t=SECONDS] (development: the
+     * menu's look without a display): slot N loaded 60 frames before; at that frame (save
+     * to slot 1 first), the menu opens; its picture at that age (0.6 s by default) is saved
+     * and the player quits. */
     static bool shot_parsed;
     static long shot_frame = -1;
-    static int shot_page;
+    static int shot_page, shot_load;
     static bool shot_save;
     if (!shot_parsed) {
         shot_parsed = true;
@@ -1343,8 +1385,14 @@ static void pace(nmd_sdl *s, const uint32_t *argb, int width, int height)
                 if (!strcmp(part[i], "save")) shot_save = true;
                 else if (!strncmp(part[i], "page=", 5)) shot_page = atoi(part[i] + 5);
                 else if (!strncmp(part[i], "t=", 2)) s->shot_age = atof(part[i] + 2);
+                else if (!strncmp(part[i], "load=", 5)) shot_load = atoi(part[i] + 5);
             }
         }
+    }
+    if (shot_load && shot_frame >= 60 && (long)s->frames_total == shot_frame - 60 && s->save_base[0]) {
+        s->save_slot = shot_load;                       /* load=N: that slot 60 frames before */
+        savestate(s, true);
+        s->save_msg[0] = 0;
     }
     if (shot_frame >= 0 && (long)s->frames_total == shot_frame) {
         if (shot_save && s->save_base[0]) { s->save_slot = 1; savestate(s, false); s->save_msg[0] = 0; }
@@ -1368,6 +1416,7 @@ static void pace(nmd_sdl *s, const uint32_t *argb, int width, int height)
         }
         draw(s, argb, width, height);
     }
+    nmd_set_overlay_hidden(false);                      /* the menu closed: the HUD drawn again */
     s->redraw = false;
     const uint8_t *keys = SDL_GetKeyboardState(NULL);
     uint64_t freq = SDL_GetPerformanceFrequency(), now = SDL_GetPerformanceCounter();
@@ -1681,6 +1730,11 @@ void nmd_sdl_set_options(nmd_sdl *s, const nmd_option *options, size_t count)
 }
 
 void nmd_sdl_set_place(nmd_sdl *s, void (*place)(char *out, size_t size)) { s->place = place; }
+void nmd_sdl_set_counters(nmd_sdl *s, int (*counters)(nmd_counter *out, int max)) { s->counters = counters; }
+void nmd_sdl_set_place_image(nmd_sdl *s, bool (*place_image)(uint32_t *argb, int max_w, int max_h, int *w, int *h))
+{
+    s->place_image = place_image;
+}
 
 void nmd_sdl_set_savestates(nmd_sdl *s, const char *base)
 {

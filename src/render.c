@@ -229,6 +229,8 @@ void nmd_set_overlay_tiles(const uint16_t (*ranges)[2], int n)
     for (int i = 0; i < ov_ranges; i++) { ov_range[i][0] = ranges[i][0]; ov_range[i][1] = ranges[i][1]; }
 }
 const uint8_t *nmd_overlay_mask(void) { return ov_ranges ? &ov_mask[0][0] : NULL; }
+static bool ov_hidden;                                  /* nmd_set_overlay_hidden */
+void nmd_set_overlay_hidden(bool hidden) { ov_hidden = hidden; }
 static bool ov_tile(unsigned tile)
 {
     for (int i = 0; i < ov_ranges; i++) if (tile >= ov_range[i][0] && tile <= ov_range[i][1]) return true;
@@ -315,6 +317,7 @@ static void draw_sprites(unsigned line, px *out, px *under, unsigned width)
                 unsigned col = (name & 0x0800) ? hcells * 8 - 1 - sx : sx;
                 unsigned tile = il ? (name & 0x3FF) + (col >> 3) * vcells + (row >> 4)
                                    : (name & 0x7FF) + (col >> 3) * vcells + (row >> 3);
+                if (ov_hidden && ov_ranges && ov_tile(tile)) continue;   /* the HUD left out (the menu) */
                 uint8_t p = il ? pattern_pixel_im2(tile, row & 15, col & 7) : pattern_pixel(tile, row & 7, col & 7);
                 const pack_entry *pe = pack ? pack_lookup(tile, (name >> 13) & 3, (name >> 11) & 3) : NULL;
                 if (pe) {

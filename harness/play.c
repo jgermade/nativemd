@@ -202,6 +202,8 @@ int nmd_play_main(int argc, char **argv, const nmd_game *game, const char *defau
     nmd_sdl_set_options(sdl, game->options, game->option_count);
     if (game->resume) nmd_sdl_set_savestates(sdl, base);   /* savestates next to the ROM */
     nmd_sdl_set_place(sdl, game->place);
+    nmd_sdl_set_place_image(sdl, game->place_image);
+    nmd_sdl_set_counters(sdl, game->counters);
     for (int i = 0; nmd_sdl_setting_key(i); i++) {      /* the rest of the window's settings */
         const char *k = nmd_sdl_setting_key(i);
         char key[64];
