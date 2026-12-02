@@ -386,10 +386,8 @@ void nmd_wide_blank(unsigned left, unsigned right)
  * four layers (B, A with the window, the top sprite, the sprite under a translucent one)
  * with every pixel's colour as that line shows it (mid-screen palette and scroll changes
  * kept), priority, transparency and element; at the frame's end (nmd_render_finish):
- * - soft edges (1): the steps of each element's outline filled outward: a pixel behind an
- *   element on two sides at a right angle takes part of its colour (the element's own
- *   outline whole); inside an element (pixels whose 4 neighbours are of it) the steps
- *   between its colours the same way, a little less;
+ * - soft edges (1): the 3x picture below averaged back to the console's resolution
+ *   (antialiasing by coverage of the shapes each element's upscaling rebuilds);
  * - 2x / 3x / 4x: each layer scaled with EPX (Scale2x / Scale3x; 4x = 2x twice), a pixel's
  *   neighbours "the same" only when of the same element and colour (empty = empty): corners
  *   and diagonals of each element rounded inside its own outline, then composed pixel by
@@ -489,85 +487,10 @@ static void finish(void)
     if (!smoothing || NMD.cfg.no_render) return;
     unsigned width = vdp_width(), lines = vdp_active_lines();
     if (lines > NMD_FB_HEIGHT) lines = NMD_FB_HEIGHT;
-    if (smoothing == 1) {                               /* soft edges */
-        /* Each pixel's front element (the first layer in the VDP's order: rank 0 = a
-         * priority sprite .. 5 = plane B, 6 = the backdrop) and its composed colour. A
-         * pixel with an element in front of it on two sides at a right angle (a step of
-         * that element's outline) takes part of their colour: 2 sides 40 %, 3 sides 60 %.
-         * The elements themselves are not changed: their outlines stay whole and opaque. */
-        static uint8_t rank[NMD_FB_HEIGHT][NMD_FB_WIDTH], eid[NMD_FB_HEIGHT][NMD_FB_WIDTH];
-        static uint32_t col[NMD_FB_HEIGHT][NMD_FB_WIDTH];
-        for (unsigned y = 0; y < lines; y++)
-            for (unsigned x = 0; x < width; x++) {
-                rank[y][x] = 7; eid[y][x] = 0;
-                col[y][x] = nmd_fb[y * NMD_FB_WIDTH + x];
-                if (lay_kind[y] || x < lay_blank[y][0] || x >= width - lay_blank[y][1]) continue;
-                const lp *L[4] = { &lay[0][y][x], &lay[1][y][x], &lay[2][y][x], &lay[3][y][x] };
-                static const int order[6] = { 2, 1, 0, 2, 1, 0 };   /* S, A, B (S2 under S) */
-                rank[y][x] = 6;
-                for (int i = 0; i < 6; i++) {
-                    const lp *q = L[order[i]];
-                    if (q->id && (q->pri != 0) == (i < 3)) { rank[y][x] = (uint8_t)i; eid[y][x] = q->id; break; }
-                }
-            }
-        for (unsigned y = 0; y < lines; y++) {
-            if (lay_kind[y]) continue;
-            uint32_t *row = nmd_fb + y * NMD_FB_WIDTH;
-            for (unsigned x = 0; x < width; x++) {
-                if (rank[y][x] == 7) continue;
-                /* neighbours: left, right, up, down */
-                int nx[4] = { (int)x - 1, (int)x + 1, (int)x, (int)x }, ny[4] = { (int)y, (int)y, (int)y - 1, (int)y + 1 };
-                bool front[4] = { false };
-                uint8_t who = 0;
-                for (int k = 0; k < 4; k++) {
-                    if (nx[k] < 0 || nx[k] >= (int)width || ny[k] < 0 || ny[k] >= (int)lines) continue;
-                    uint8_t r = rank[ny[k]][nx[k]], id = eid[ny[k]][nx[k]];
-                    if (r >= rank[y][x] || !id || id == eid[y][x]) continue;
-                    if (who && id != who) continue;     /* one element: the first found */
-                    who = id;
-                    front[k] = true;
-                }
-                bool corner = (front[0] || front[1]) && (front[2] || front[3]);
-                if (!corner) {
-                    /* Inside an element (its 4 neighbours of it: the outline, at its edge, is
-                     * never touched): a step between two of its colours, the same way. */
-                    uint8_t e = eid[y][x];
-                    if (!e || x == 0 || y == 0 || x + 1 >= width || y + 1 >= lines) continue;
-                    bool inside = true;
-                    for (int k = 0; k < 4 && inside; k++) inside = eid[ny[k]][nx[k]] == e && rank[ny[k]][nx[k]] == rank[y][x];
-                    if (!inside) continue;
-                    uint32_t me = col[y][x];
-                    uint32_t c[4];
-                    for (int k = 0; k < 4; k++) c[k] = col[ny[k]][nx[k]];
-                    /* the colour on two perpendicular sides (left / right with up / down) */
-                    uint32_t d = 0;
-                    unsigned n = 0;
-                    for (int h = 0; h < 2 && !n; h++)
-                        for (int v = 2; v < 4 && !n; v++)
-                            if (c[h] == c[v] && c[h] != me &&
-                                col[ny[v]][nx[h]] == c[h]) {    /* and the corner between them: */
-                                d = c[h];                       /* a step of a larger region, */
-                                n = 2 + (c[1 - h] == d) + (c[5 - v] == d);   /* not a detail */
-                            }
-                    if (!n || n == 4) continue;                  /* n 4: a lone pixel, kept */
-                    bool sprite = e >= 4;                       /* characters, objects: lighter */
-                    row[x] = blend(d, me, n >= 3 ? (sprite ? 102 : 128) : (sprite ? 64 : 89));
-                    continue;
-                }
-                unsigned n = 0, sum[3] = { 0, 0, 0 };
-                for (int k = 0; k < 4; k++)
-                    if (front[k]) {
-                        uint32_t c = col[ny[k]][nx[k]];
-                        sum[0] += (c >> 16) & 0xFF; sum[1] += (c >> 8) & 0xFF; sum[2] += c & 0xFF;
-                        n++;
-                    }
-                uint32_t avg = 0xFF000000u | (sum[0] / n) << 16 | (sum[1] / n) << 8 | sum[2] / n;
-                row[x] = blend(avg, col[y][x], n >= 3 ? 153 : 102);
-            }
-        }
-        return;
-    }
-    unsigned k = (unsigned)smoothing, hw = width * k, hh = lines * k;
+    /* soft edges: the 3x picture (below) averaged back to 1x, 3 x 3 pixels each:
+     * antialiasing by coverage of the shapes each element's own upscaling rebuilds (its
+     * outline and inner contours rounded, not blurred; elements apart). */
+    unsigned k = smoothing == 1 ? 3 : (unsigned)smoothing, hw = width * k, hh = lines * k;
     static lp big[NMD_FB_HEIGHT * 2 * NMD_FB_WIDTH * 2];      /* 4x: 2x, then 2x of it */
     static lp out[4][NMD_FB_HEIGHT * 4 * NMD_FB_WIDTH * 4];
     static const lp none;
@@ -598,6 +521,21 @@ static void finish(void)
         }
     }
     hi_scale = k; hi_width = hw; hi_height = hh;
+    if (smoothing == 1) {                               /* back to 1x: the soft-edged picture */
+        for (unsigned y = 0; y < lines; y++) {
+            if (lay_kind[y]) continue;
+            for (unsigned x = lay_blank[y][0]; x < width - lay_blank[y][1]; x++) {
+                unsigned sum[3] = { 0, 0, 0 };
+                for (unsigned j = 0; j < 3; j++)
+                    for (unsigned i = 0; i < 3; i++) {
+                        uint32_t c = nmd_fb_hi[(y * 3 + j) * hw + x * 3 + i];
+                        sum[0] += (c >> 16) & 0xFF; sum[1] += (c >> 8) & 0xFF; sum[2] += c & 0xFF;
+                    }
+                nmd_fb[y * NMD_FB_WIDTH + x] = 0xFF000000u | (sum[0] / 9) << 16 | (sum[1] / 9) << 8 | sum[2] / 9;
+            }
+        }
+        hi_scale = 1;
+    }
 }
 
 void nmd_render_finish(void) { finish(); }
