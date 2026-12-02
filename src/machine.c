@@ -87,12 +87,16 @@ bool nmd_init(const nmd_config *cfg, const nmd_game *game, const uint8_t *rom, s
 
 /* nmd_set_entry: start there with the registers as they are (0: the reset vector). */
 static uint32_t entry_pc;
+/* A savestate's resume point (nmd_savestate_load): where the game continues when entry returns. */
+static uint32_t then_pc, then_a7;
+static bool     resume_pending;
 
 void nmd_shutdown(void)
 {
     coro_destroy(game_coro);
     game_coro = NULL;
-    entry_pc = 0;
+    entry_pc = then_pc = then_a7 = 0;
+    resume_pending = false;
     z80_shutdown();
     sound_shutdown();
     free(NMD.rom);
@@ -182,13 +186,21 @@ uint32_t nmd_entry_pc(void)
     return entry_pc ? entry_pc : be32(NMD.rom + HW_VEC_RESET) & 0xFFFFFF;
 }
 
-static void game_entry(void)
+static void run_main(uint32_t pc, const char *what)
 {
-    uint32_t pc = nmd_entry_pc();
     nmd_routine_fn fn = find_routine(pc);
     if (fn) nmd_run_c(pc, fn);
     else if (!nmd_run_missing_routine(pc, false))
-        nmd_fatal("%s: no C for %06X", entry_pc ? "entry" : "reset", pc);
+        nmd_fatal("%s: no C for %06X", what, pc);
+}
+
+static void game_entry(void)
+{
+    run_main(nmd_entry_pc(), entry_pc ? "entry" : "reset");
+    if (then_pc) {
+        M68K.a[7] = then_a7;
+        run_main(then_pc, "resume continuation");
+    }
 }
 
 static void start_game(void)
@@ -201,6 +213,29 @@ static void start_game(void)
     game_coro = coro_create(game_entry, GAME_STACK_SIZE);
     if (!game_coro) nmd_fatal("out of memory creating the game coroutine");
     NMD.started = true;
+}
+
+void machine_resume(uint32_t entry, uint32_t then, uint32_t a7)
+{
+    entry_pc = entry & 0xFFFFFF;
+    then_pc = then & 0xFFFFFF;
+    then_a7 = a7;
+    resume_pending = true;
+    NMD.stall_frames = 0;
+}
+
+bool machine_resume_pending(void) { return resume_pending; }
+
+/* The game's code started again at the resume point: its old coroutine (suspended at the
+ * wait the state was saved at, or later) is dropped with the C's call stack in it. */
+static void apply_resume(void)
+{
+    resume_pending = false;
+    coro_destroy(game_coro);
+    game_coro = NULL;
+    nmd_run_c_reset();
+    nmd_trace_poll_end();
+    start_game();
 }
 
 static void sample_pads(void)
@@ -255,12 +290,15 @@ uint64_t nmd_run_frames(uint64_t frames)
 {
     if (!NMD.rom) nmd_fatal("nmd_run_frames called before nmd_init");
     if (!NMD.started) {
+        resume_pending = false;         /* a load before the first frame: start there */
         start_game();
         sample_pads();
     }
     uint64_t target = NMD.frame + frames;
-    while (NMD.frame < target && !NMD.finished)
+    while (NMD.frame < target && !NMD.finished) {
+        if (resume_pending) apply_resume();
         run_one_frame();
+    }
     return NMD.frame;
 }
 

@@ -58,6 +58,13 @@ every tool and `nmd_state_load`) reads both kinds; `nmd_state_write_delta` write
 bytes instead of ~140 KB: games derive hundreds of thousands of states for their suites.
 The base must stay in place while its deltas are used.
 
+Savestate files (`NMSV`, the players' slots; layout at the top of `src/state.c`): a version 3
+state file behind a header with where the game resumes (`nmd_resume`: entry, then, then's
+A7), the game's name and a hash of the ROM image; `nmd_savestate_load` refuses another
+game's or another ROM's. Headless: `--savestate-out N:FILE` / `--savestate-in N:FILE` (the
+hybrid tools; 0: before the first frame) save or load at the end of frame N, as the play
+host's menu does.
+
 ## Oracle: `nmd-oracle`
 
 Musashi (MIT, `third_party/musashi`) runs the ROM's original 68000 code; the **nativemd

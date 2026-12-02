@@ -57,7 +57,7 @@ int nmd_play_main(int argc, char **argv, const nmd_game *game, const char *defau
                         "  --region  jp (60 Hz, Japan), us (60 Hz, default), eu (50 Hz; --pal)\n"
                         "keys: arrows, A/S/D = A/B/C, Z/X/C = X/Y/Z, Enter = Start, P = pause, "
                         "Tab = fast forward, Caps Lock = HUD (FPS, vsync, rate), V = vsync, F = frame delay (both with the HUD on), M = mute, Alt+Enter (Cmd+Enter) = fullscreen, "
-                        "Esc = menu (video, mods, quit)\n", argv[0]);
+                        "Esc = menu (savestates, video, mods, quit), F5 / F9 = save / load the current slot\n", argv[0]);
         return 2;
     }
     FILE *f = fopen(rom_path, "rb");
@@ -88,6 +88,13 @@ int nmd_play_main(int argc, char **argv, const nmd_game *game, const char *defau
     if (!nmd_init(&cfg, game, rom, rom_size)) return 2;
     if (pack_dir && !nmd_pack_load(pack_dir)) return 2;
     nmd_sdl_set_options(sdl, game->options, game->option_count);
+    if (game->resume) {                                 /* savestates next to the ROM */
+        char base[1024];
+        snprintf(base, sizeof base, "%s", rom_path);
+        char *dot = strrchr(base, '.'), *sep = strrchr(base, '/');
+        if (dot && (!sep || dot > sep)) *dot = 0;
+        nmd_sdl_set_savestates(sdl, base);
+    }
     nmd_set_fatal_handler(fatal_handler);
 
     oracle_setup();

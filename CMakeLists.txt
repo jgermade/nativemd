@@ -184,6 +184,14 @@ if(NMD_BUILD_TESTS)
     target_compile_options(test_hello PRIVATE ${NMD_WARNINGS})
     add_dependencies(test_hello hello_rom)
 
+    # Savestates: save, run, load, run: the same state and picture (also on a fresh machine).
+    add_executable(test_savestate tests/hello/test_savestate.c tests/hello/hello_game.c)
+    target_link_libraries(test_savestate PRIVATE nativemd)
+    target_include_directories(test_savestate PRIVATE tests/hello)
+    target_compile_options(test_savestate PRIVATE ${NMD_WARNINGS})
+    add_dependencies(test_savestate hello_rom)
+    add_test(NAME savestate COMMAND test_savestate ${HELLO_ROM} ${OUT})
+
     # The encoding of hello.s, checked by disassembling it.
     add_test(NAME hello_disasm
         COMMAND nmd-disasm ${HELLO_ROM} --from 200 --to 500 --sym ${HELLO_SYM} --out ${OUT}/hello.lst)
@@ -294,6 +302,28 @@ if(NMD_BUILD_TESTS)
         COMMAND nmd-tracediff ${OUT}/resume_oracle.trace ${OUT}/resume_hybrid.trace)
     add_test(NAME hello_resume_state
         COMMAND nmd-statediff ${OUT}/resume10.nmds ${OUT}/resume_hybrid.nmds)
+    # Savestates through the hybrid runner (with the hello C): saved at frame 4, loaded by
+    # another run (6 frames): the state of 10 frames in one run; loaded in the same run at
+    # frame 10 (6 more): the same.
+    add_executable(hello-hybrid tests/hello/hello_hybrid_main.c tests/hello/hello_game.c)
+    target_link_libraries(hello-hybrid PRIVATE nmd_harness)
+    target_include_directories(hello-hybrid PRIVATE tests/hello harness)
+    target_compile_options(hello-hybrid PRIVATE ${NMD_WARNINGS})
+    set(HYB hello-hybrid ${HELLO_ROM} --sym ${HELLO_SYM} --idle WaitLoop:WaitLoopEnd)
+    add_test(NAME hello_savestate_out COMMAND ${HYB} --frames 4 --savestate-out 4:${OUT}/hyb4.nmsv)
+    add_test(NAME hello_savestate_in
+        COMMAND ${HYB} --frames 6 --savestate-in 0:${OUT}/hyb4.nmsv --state-out ${OUT}/hyb_in.nmds)
+    add_test(NAME hello_savestate_in_state
+        COMMAND nmd-statediff --ignore-ram FFFD00-FFFDFF ${OUT}/resume10.nmds ${OUT}/hyb_in.nmds)
+    add_test(NAME hello_savestate_same_run
+        COMMAND ${HYB} --frames 16 --savestate-out 4:${OUT}/hyb4b.nmsv --savestate-in 10:${OUT}/hyb4b.nmsv
+                --state-out ${OUT}/hyb_same.nmds)
+    add_test(NAME hello_savestate_same_run_state
+        COMMAND nmd-statediff --ignore-ram FFFD00-FFFDFF ${OUT}/resume10.nmds ${OUT}/hyb_same.nmds)
+    set_tests_properties(hello_savestate_in PROPERTIES DEPENDS hello_savestate_out)
+    set_tests_properties(hello_savestate_in_state PROPERTIES DEPENDS "hello_savestate_in;hello_resume_whole")
+    set_tests_properties(hello_savestate_same_run_state PROPERTIES DEPENDS "hello_savestate_same_run;hello_resume_whole")
+    set(HYB nmd-hybrid ${HELLO_ROM} --sym ${HELLO_SYM} --idle WaitLoop:WaitLoopEnd)
     add_test(NAME hello_resume_needs_pc
         COMMAND ${HYB} --frames 6 --state ${OUT}/resume4.nmds)
     set_tests_properties(hello_resume_needs_pc PROPERTIES WILL_FAIL TRUE)

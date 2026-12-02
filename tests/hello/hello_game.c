@@ -16,6 +16,8 @@ static void hello_hint(void);
 static void hello_vint(void);
 static void hello_error(void);
 static void abi_read_pad(void);
+static void hello_resume_loop(void);
+static const char *hello_resume(nmd_resume *r);
 
 static const nmd_routine routines[] = {
     { HELLO_ADDR_MAIN,  hello_main,  "Main"  },
@@ -23,12 +25,14 @@ static const nmd_routine routines[] = {
     { HELLO_ADDR_VINT,  hello_vint,  "VInt"  },
     { HELLO_ADDR_READPAD, abi_read_pad, "ReadPad" },
     { HELLO_ADDR_ERROR, hello_error, "Error" },
+    { HELLO_ADDR_WAITEND, hello_resume_loop, "WaitLoopEnd" },
 };
 
 const nmd_game hello_game = {
     .name = "hello",
     .routines = routines,
     .routine_count = sizeof routines / sizeof routines[0],
+    .resume = hello_resume,
 };
 
 /* ---- helpers --------------------------------------------------------------- */
@@ -120,10 +124,28 @@ static void hello_main(void)
     vdp_set_reg(1, 0x74);            /* display on, VINT on, DMA on */
     M68K.sr = 0x2000;                /* move #$2000,sr */
 
+    hello_resume_loop();
+}
+
+/* Savestates: the game is resumable while it waits in its main loop (it waits nowhere
+ * else), from WaitLoopEnd (bra MainLoop) with the registers as they are. */
+static bool in_main_loop;
+
+static void hello_resume_loop(void)
+{
     for (;;) {
         m68k_wr8(HELLO_RAM_VFLAG, 1);
+        in_main_loop = true;
         wait_until(vflag_clear, NULL); /* original: tst.b; bne.s loop */
+        in_main_loop = false;
     }
+}
+
+static const char *hello_resume(nmd_resume *r)
+{
+    if (!in_main_loop) return "not in the main loop";
+    r->entry = HELLO_ADDR_WAITEND;
+    return NULL;
 }
 
 static void hello_hint(void)

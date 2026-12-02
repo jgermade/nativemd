@@ -203,3 +203,31 @@ those settings between frames.
   different (Sonic 1's shield shine sweeping across). The tile cache is now invalidated by a
   generation counter (no clearing: entries can change every few frames).
 
+
+## Savestates: 5 slots in the pause menu (2026-12-02)
+
+Designed with the user (RECORD/2026-12-01.mods.completed.md, final entry). A slot holds the
+machine state at a frame's end, the game's code suspended at its wait point. The C's call
+stack is not machine state, so a game says where it can be resumed: `nmd_game.resume`
+(`nmd_resume`, cart.h) fills the routine that goes on from that wait (in the original, the
+instruction after it; it must be in the game's routine table), the registers it starts
+with, and `then` / `then_a7`, where the game goes on when that routine returns (its
+caller's code, e.g. the main game loop); or returns a message for the player ("only while
+playing a level"). `nmd_savestate_save` / `nmd_savestate_load` (between frames): a load
+applies the state and the game's coroutine starts again at the resume point when the next
+frame runs (before the first frame: the game starts there instead of at reset).
+
+- What a load does not keep: the Z80 program restarts at 0000 (as with any state applied),
+  the YM2612's envelopes and held keys (rebuilt from its registers): a note held across
+  the save is cut, the next ones play. Pictures after a load are the run's own (Sonic 1:
+  2000 frames identical, natively and hybrid; only the DAC's last value differs).
+- Hybrid play: the resume routine must be C, and the game's wait point too (no original
+  code suspended under it on the oracle CPU).
+- Desktop host: "Savestates" first in the menu, Save state / Load state on slot 1-5 (Left /
+  Right; the value shows when the slot was saved, or "empty"), Enter acts; a load returns
+  to the game; the outcome (or a refusal) is shown under the menu. F5 / F9 save to / load
+  from the current slot while playing (a message on the picture for 2 s). Files next to
+  the ROM: `ROM-without-extension.N.nmsv`.
+- Tests: test_savestate (hello: save, run, load, run: the same state and picture; a fresh
+  machine loading before its first frame; refusals), hello_savestate_* through the hybrid
+  runner. Sonic 1: check.sh's savestate section.

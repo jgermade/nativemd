@@ -97,6 +97,23 @@ typedef struct nmd_option {
 } nmd_option;
 
 /*
+ * Savestates (docs/mods.md, "Savestates"): a slot holds the machine state at a frame's end,
+ * the game's code suspended at its wait point. The C's own call stack is not machine state,
+ * so loading a slot starts the game's code again at a routine that goes on from that wait
+ * (in the original, the instruction after it), with the registers given here; if that
+ * routine returns, the game goes on at `then` (its caller's code, e.g. a main loop).
+ * nmd_game.resume is asked when the player saves (between frames): it fills *r and returns
+ * NULL where the game can be resumed, else a short message for the player ("only in a
+ * level"). The engine refuses on its own while a stall_cycles is running.
+ */
+typedef struct nmd_resume {
+    m68k_regs regs;      /* given: the registers at the frame's end; set: those entry starts with */
+    uint32_t  entry;     /* a routine of the game's table: goes on from the wait point */
+    uint32_t  then;      /* 0, or where the game goes on when entry returns */
+    uint32_t  then_a7;   /* A7 for then (the other registers: as entry leaves them) */
+} nmd_resume;
+
+/*
  * What a game links in: its name, its routine table (which must contain the
  * reset PC and every interrupt handler it enables) and optional chips; its Z80
  * program's routine table (the entry at 0000 and, with interrupts, 0038), if any.
@@ -113,6 +130,7 @@ typedef struct nmd_game {
     size_t             z80_routine_count;
     const nmd_option  *options;        /* the player's options (mods); may be none */
     size_t             option_count;
+    const char      *(*resume)(nmd_resume *r);   /* savestates; NULL: none */
 } nmd_game;
 
 /* Parse the header of a ROM image. Returns false if the image is too small. */

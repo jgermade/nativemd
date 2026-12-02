@@ -268,6 +268,18 @@ bool nmd_state_read(const char *path, nmd_state_image *out); /* versions 1 and 2
 bool nmd_state_write_delta(const char *path, const char *base, const nmd_state_image *in);
 
 /*
+ * Savestates (docs/mods.md, "Savestates"; nmd_resume in cart.h). Between frames, the game
+ * started: save writes the machine state with the game's resume point (nmd_game.resume),
+ * load reads one (made with this ROM and game) and applies it; the game's code starts again
+ * at the resume point when the next frame runs (or when the first frame runs: a load before
+ * the first nmd_run_frames starts the game there instead of at reset). On failure they
+ * return false and write why in msg (for the player; file errors included); nothing changes.
+ * File format: docs/harness.md, "State files".
+ */
+bool nmd_savestate_save(const char *path, char *msg, size_t msg_size);
+bool nmd_savestate_load(const char *path, char *msg, size_t msg_size);
+
+/*
  * Routines without C. When call_routine / jump_routine, an interrupt or the
  * reset vector reaches an address with no C, the handler is asked first; it
  * returns true if it ran the routine (the harness uses this for hybrid

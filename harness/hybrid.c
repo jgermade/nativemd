@@ -20,6 +20,10 @@
  *   --frame-hashes FILE: one line per presented frame, "FRAME HASH" (FNV-1a of the picture),
  *                 to find the first frame two runs differ in (e.g. an input's response)
  *   --region      jp (default; Japan, NTSC), us (overseas, NTSC), eu (overseas, PAL 50 Hz)
+ *   --savestate-out N:FILE  a savestate (nmd_savestate_save) at the end of frame N
+ *                 (repeatable); a refusal is reported and the run fails
+ *   --savestate-in N:FILE   load a savestate at the end of frame N, as the play host's menu
+ *                 does (0: before the first frame; repeatable); frames keep counting on
  *   --state, --pc start from a saved state instead of power-on: the machine and the
  *                 registers come from the state and the game's main routine starts at
  *                 ADDR (label or hex; nmd_set_entry): a point the game can be entered
@@ -44,6 +48,35 @@ static void (*null_present)(void *, uint64_t, const uint32_t *, int, int);
 #define MAX_SETS 32
 static struct { uint64_t frame; const nmd_option *opt; int value; } sets[MAX_SETS];
 static int nsets;
+#define MAX_SAVESTATES 32
+static struct { uint64_t frame; const char *path; bool load; } savestates[MAX_SAVESTATES];
+static int nsavestates, savestate_failures;
+
+static bool parse_savestate(const char *v, bool load)
+{
+    char *colon = strchr(v, ':');
+    if (!colon || colon == v || nsavestates == MAX_SAVESTATES) return false;
+    savestates[nsavestates].frame = strtoull(v, NULL, 10);
+    savestates[nsavestates].path = colon + 1;
+    savestates[nsavestates].load = load;
+    nsavestates++;
+    return true;
+}
+
+static void do_savestates(uint64_t frame)
+{
+    for (int i = 0; i < nsavestates; i++) {
+        if (savestates[i].frame != frame) continue;
+        char msg[160];
+        bool ok = savestates[i].load ? nmd_savestate_load(savestates[i].path, msg, sizeof msg)
+                                     : nmd_savestate_save(savestates[i].path, msg, sizeof msg);
+        if (!ok) {
+            fprintf(stderr, "nmd-hybrid: frame %llu: savestate %s: %s\n", (unsigned long long)frame,
+                    savestates[i].load ? "load" : "save", msg);
+            savestate_failures++;
+        }
+    }
+}
 
 /* --set NAME=VALUE@N: the option and the value's index (a label or a number). */
 static bool parse_set(const nmd_game *game, const char *v)
@@ -79,6 +112,7 @@ static void present(void *user, uint64_t frame, const uint32_t *argb, int width,
             fprintf(stderr, "nmd-hybrid: cannot write %s\n", shots[i].path);
     for (int i = 0; i < nsets; i++)
         if (sets[i].frame == frame + 1 && sets[i].opt->set) sets[i].opt->set(sets[i].value);
+    do_savestates(frame + 1);
 }
 
 static void fatal_handler(const char *msg)
@@ -129,6 +163,13 @@ int nmd_hybrid_main(int argc, char **argv, const nmd_game *game)
             if (!parse_set(game, v)) { fprintf(stderr, "nmd-hybrid: bad --set '%s' (NAME=VALUE@FRAME, an option of the game)\n", v); return 2; }
             i++;
         }
+        else if ((!strcmp(a, "--savestate-out") || !strcmp(a, "--savestate-in")) && v) {
+            if (!parse_savestate(v, !strcmp(a, "--savestate-in"))) {
+                fprintf(stderr, "nmd-hybrid: bad %s '%s' (N:FILE)\n", a, v);
+                return 2;
+            }
+            i++;
+        }
         else if (!strcmp(a, "--screenshot") && v) {
             char *colon = strchr(v, ':');
             if (!colon || nshots == MAX_SHOTS) { fprintf(stderr, "nmd-hybrid: bad --screenshot '%s' (N:FILE)\n", v); return 2; }
@@ -154,7 +195,7 @@ int nmd_hybrid_main(int argc, char **argv, const nmd_game *game)
         fprintf(stderr, "usage: nmd-hybrid ROM --frames N --idle START:END [--sym FILE] [--input FILE] "
                         "[--trace FILE] [--state-out FILE] [--max-cycles N] [--rom-writes ignore|fatal] "
                         "[--screenshot N:FILE.png]... [--region jp|us|eu] [--native] [--state FILE --pc ADDR] "
-                        "[--wav FILE] [--no-c] [--frame-hashes FILE] [--early-display] [--width N] [--mod NAME[=VALUE]]... [--pack DIR]\n");
+                        "[--wav FILE] [--no-c] [--frame-hashes FILE] [--savestate-out N:FILE] [--savestate-in N:FILE] [--early-display] [--width N] [--mod NAME[=VALUE]]... [--pack DIR]\n");
         return 2;
     }
 
@@ -221,6 +262,7 @@ int nmd_hybrid_main(int argc, char **argv, const nmd_game *game)
         nmd_set_entry(pc);
     }
     if (!native) oracle_install_hybrid(max_cycles);   /* --native: the engine alone */
+    do_savestates(0);                                   /* --savestate-in 0:FILE */
 
     FILE *trace = NULL;
     if (trace_path && !(trace = fopen(trace_path, "w"))) { perror(trace_path); return 2; }
@@ -238,5 +280,5 @@ int nmd_hybrid_main(int argc, char **argv, const nmd_game *game)
     free(rom);
     free(pads[0]);
     free(pads[1]);
-    return done == frames ? 0 : 1;
+    return done == frames && !savestate_failures ? 0 : 1;
 }

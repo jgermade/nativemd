@@ -40,11 +40,19 @@
  * through the options and Enter goes back to the whole menu; Esc / B / Back return to the
  * game. It opens again as it was left (the item, the bar or the whole menu). Buttons held when it closes
  * reach the game only once released (Enter would otherwise press Start).
+ *
+ * Savestates (when the player gave where: nmd_sdl_set_savestates), first in the menu: Save
+ * state and Load state, each on slot 1-5 (Left / Right, the slot shared; the value shows the
+ * slot and when it was saved, or "empty"), Enter saving or loading (nmd_savestate_*). A load
+ * returns to the game; a refusal ("only in a level") is shown under the menu. F5 / F9 save
+ * to / load from the current slot while playing, with a message on the picture for 2 s.
  */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <time.h>
 
 #include <SDL.h>
 
@@ -97,6 +105,11 @@ struct nmd_sdl {
     int                 menu_sel;
     const nmd_option   *options;             /* the game's (nmd_sdl_set_options) */
     int                 option_count;
+    /* Savestates: files save_base.N.nmsv (nmd_sdl_set_savestates; empty: none). */
+    char                save_base[1024];
+    int                 save_slot;           /* 1-5 */
+    char                save_msg[160];       /* the last save / load's outcome */
+    uint64_t            save_msg_until;      /* while playing: shown until (performance counter) */
 };
 
 #define AUDIO_RATE     48000
@@ -252,7 +265,9 @@ static void open_first_pad(nmd_sdl *s)
 }
 
 /* ---- The menu ------------------------------------------------------------------------ */
-enum { M_CONTINUE, M_SCALE, M_FULLSCREEN, M_VSYNC, M_DELAY, M_EARLY, M_STATS, M_OPTION, M_QUIT, M_HEADER };
+enum { M_CONTINUE, M_SCALE, M_FULLSCREEN, M_VSYNC, M_DELAY, M_EARLY, M_STATS, M_OPTION, M_QUIT, M_HEADER,
+       M_SAVE, M_LOAD };
+#define SAVE_SLOTS 5
 typedef struct { int kind, option; const char *text; } menu_item;
 
 static const char *option_section(const nmd_option *o) { return o->section ? o->section : "Game"; }
@@ -263,6 +278,11 @@ static int menu_items(const nmd_sdl *s, menu_item *it)
 {
     int n = 0;
     it[n++] = (menu_item){ M_CONTINUE, -1, NULL };
+    if (s->save_base[0]) {
+        it[n++] = (menu_item){ M_HEADER, -1, "Savestates" };
+        it[n++] = (menu_item){ M_SAVE, -1, NULL };
+        it[n++] = (menu_item){ M_LOAD, -1, NULL };
+    }
     it[n++] = (menu_item){ M_HEADER, -1, "Graphics" };
     static const int video[] = { M_SCALE, M_FULLSCREEN, M_VSYNC, M_DELAY, M_EARLY, M_STATS };
     for (int i = 0; i < 6; i++) it[n++] = (menu_item){ video[i], -1, NULL };
@@ -299,6 +319,55 @@ static void set_window_scale(nmd_sdl *s, int k)
 
 static const char *const off_on[] = { "off", "on" };
 
+/* ---- Savestates ------------------------------------------------------------------------ */
+
+static void slot_path(const nmd_sdl *s, int slot, char *path, size_t size)
+{
+    snprintf(path, size, "%s.%d.nmsv", s->save_base, slot);
+}
+
+/* "slot N  14:31" (saved today), "slot N  12-01 14:31", or "slot N  empty". */
+static void slot_text(const nmd_sdl *s, char *out, size_t size)
+{
+    char path[1100];
+    slot_path(s, s->save_slot, path, sizeof path);
+    struct stat st;
+    if (stat(path, &st) != 0) { snprintf(out, size, "slot %d  empty", s->save_slot); return; }
+    time_t now = time(NULL), t = st.st_mtime;
+    struct tm a = *localtime(&now), b = *localtime(&t);
+    char when[32];
+    strftime(when, sizeof when, a.tm_yday == b.tm_yday && a.tm_year == b.tm_year ? "%H:%M" : "%m-%d %H:%M", &b);
+    snprintf(out, size, "slot %d  %s", s->save_slot, when);
+}
+
+static void say(nmd_sdl *s, const char *msg)
+{
+    snprintf(s->save_msg, sizeof s->save_msg, "%s", msg);
+    s->save_msg_until = SDL_GetPerformanceCounter() + 2 * SDL_GetPerformanceFrequency();
+}
+
+/* Between frames (the menu, F5 / F9): true if it worked. */
+static bool savestate(nmd_sdl *s, bool load)
+{
+    char path[1100], msg[160], text[200];
+    slot_path(s, s->save_slot, path, sizeof path);
+    struct stat st;
+    if (load && stat(path, &st) != 0) {
+        snprintf(text, sizeof text, "Slot %d is empty", s->save_slot);
+        say(s, text);
+        return false;
+    }
+    bool ok = load ? nmd_savestate_load(path, msg, sizeof msg) : nmd_savestate_save(path, msg, sizeof msg);
+    if (ok) snprintf(text, sizeof text, "%s slot %d", load ? "Loaded" : "Saved to", s->save_slot);
+    else snprintf(text, sizeof text, "Cannot %s: %s", load ? "load" : "save", msg);
+    say(s, text);
+    if (ok && load) {
+        s->redraw = true;                               /* paused (P): the loaded picture */
+        if (s->audio) SDL_ClearQueuedAudio(s->audio);
+    }
+    return ok;
+}
+
 /* An item's label and value text; returns the value count (0: an action). */
 static int menu_text(const nmd_sdl *s, menu_item m, const char **label, char *value, size_t vsize)
 {
@@ -306,6 +375,8 @@ static int menu_text(const nmd_sdl *s, menu_item m, const char **label, char *va
     case M_HEADER:     *label = m.text; value[0] = 0; return 0;
     case M_CONTINUE:   *label = "Continue"; value[0] = 0; return 0;
     case M_QUIT:       *label = "Quit"; value[0] = 0; return 0;
+    case M_SAVE:       *label = "Save state"; slot_text(s, value, vsize); return SAVE_SLOTS;
+    case M_LOAD:       *label = "Load state"; slot_text(s, value, vsize); return SAVE_SLOTS;
     case M_SCALE:      *label = "Window size";
         if (s->fullscreen) snprintf(value, vsize, "fullscreen");
         else snprintf(value, vsize, "%dx", window_scale(s));
@@ -345,6 +416,10 @@ static void menu_change(nmd_sdl *s, menu_item m, int dir)
     case M_DELAY:      s->fd_on = !s->fd_on; break;
     case M_EARLY:      nmd_set_early_display(!nmd_get_early_display()); break;
     case M_STATS:      s->hud_forced = !s->hud_forced; break;
+    case M_SAVE: case M_LOAD:
+        s->save_slot = (s->save_slot - 1 + dir + SAVE_SLOTS) % SAVE_SLOTS + 1;
+        s->save_msg[0] = 0;
+        return;
     default: {
         const nmd_option *o = &s->options[m.option];
         int count = o->count > 0 ? o->count : 2, v = o->get ? o->get() : 0;
@@ -362,18 +437,22 @@ static void menu_key(nmd_sdl *s, int key)   /* 'u' 'd' 'l' 'r' 'e' (enter) 'b' (
     if (s->menu_sel >= n) s->menu_sel = n - 1;
     int k = it[s->menu_sel].kind;
     bool action = k == M_CONTINUE || k == M_QUIT || k == M_HEADER;
+    if (key != 'e') s->save_msg[0] = 0;                 /* a message lasts until the next key */
     switch (key) {
     case 'u': case 'd': {
         int step = key == 'u' ? n - 1 : 1;
         do s->menu_sel = (s->menu_sel + step) % n;      /* the bar: settings only */
         while (it[s->menu_sel].kind == M_HEADER ||
-               (s->menu_bar && (it[s->menu_sel].kind == M_CONTINUE || it[s->menu_sel].kind == M_QUIT)));
+               (s->menu_bar && (it[s->menu_sel].kind == M_CONTINUE || it[s->menu_sel].kind == M_QUIT ||
+                                it[s->menu_sel].kind == M_SAVE || it[s->menu_sel].kind == M_LOAD)));
         break;
     }
     case 'l': if (!action) menu_change(s, it[s->menu_sel], -1); break;
     case 'r': if (!action) menu_change(s, it[s->menu_sel], +1); break;
     case 'e':
-        if (action) menu_change(s, it[s->menu_sel], +1);   /* Continue, Quit */
+        if (k == M_SAVE) savestate(s, false);
+        else if (k == M_LOAD) { if (savestate(s, true)) s->menu_open = false; }   /* back to the game */
+        else if (action) menu_change(s, it[s->menu_sel], +1);   /* Continue, Quit */
         else s->menu_bar = !s->menu_bar;                    /* the option alone / the whole menu */
         break;
     case 'b': s->menu_open = false; break;
@@ -420,6 +499,30 @@ static void draw_menu_bar(nmd_sdl *s, int ow, int oh)
     SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE);
 }
 
+/* A savestate's outcome while playing (F5 / F9): a line at the bottom left. */
+static void draw_toast(nmd_sdl *s)
+{
+    SDL_Renderer *r = s->renderer;
+    SDL_RenderSetLogicalSize(r, 0, 0);
+    int ow, oh;
+    SDL_GetRendererOutputSize(r, &ow, &oh);
+    int px = oh / 30 > 12 ? oh / 30 : 12;
+    s->font = hud_font_get(r, s->font, px);
+    if (s->font) {
+        float lh = hud_line_height(s->font), pad = (float)px * 0.6f;
+        float w = hud_text_width(s->font, s->save_msg) + 2 * pad;
+        SDL_FRect box = { pad, (float)oh - lh - 3 * pad, w, lh + 2 * pad };
+        SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
+        SDL_SetRenderDrawColor(r, 14, 16, 26, 220);
+        SDL_RenderFillRectF(r, &box);
+        SDL_SetRenderDrawColor(r, 255, 230, 90, 255);
+        hud_text_draw(r, s->font, box.x + pad, box.y + pad, s->save_msg);
+        SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE);
+    }
+    SDL_SetRenderDrawColor(r, 0, 0, 0, 255);
+    SDL_RenderSetLogicalSize(r, s->tex_w > 320 ? s->tex_w : 320, s->tex_h);
+}
+
 static void draw_menu(nmd_sdl *s)
 {
     SDL_Renderer *r = s->renderer;
@@ -455,10 +558,11 @@ static void draw_menu(nmd_sdl *s)
         for (int i = 0; i < s->option_count; i++)
             if (s->options[i].note && hud_text_width(s->font, s->options[i].note) > nw)
                 nw = hud_text_width(s->font, s->options[i].note);
+        if (s->save_msg[0] && hud_text_width(s->font, s->save_msg) > nw) nw = hud_text_width(s->font, s->save_msg);
         /* title 1.2, the items (a header 0.2 more), the gap before Quit 0.3, the note's line 1.4 */
         int headers = 0;
         for (int i = 0; i < n; i++) headers += it[i].kind == M_HEADER;
-        float h = (1.2f + (float)n + (float)headers * 0.2f + 0.3f + (s->option_count ? 1.4f : 0)) * lh + 2 * pad;
+        float h = (1.2f + (float)n + (float)headers * 0.2f + 0.3f + (s->option_count || s->save_base[0] ? 1.4f : 0)) * lh + 2 * pad;
         if (w < nw + 2 * pad) w = nw + 2 * pad;
         if (w < (float)ow * 0.4f) w = (float)ow * 0.4f;
         SDL_FRect panel = { ((float)ow - w) / 2, ((float)oh - h) / 2, w, h };
@@ -496,8 +600,10 @@ static void draw_menu(nmd_sdl *s)
             }
             y += lh;
         }
+        if (s->save_msg[0]) note = s->save_msg;          /* a save / load's outcome */
         if (note) {                                     /* the selected option's note, below Quit */
             SDL_SetRenderDrawColor(r, 160, 170, 190, 255);
+            if (note == s->save_msg) SDL_SetRenderDrawColor(r, 255, 230, 90, 255);
             float tw = hud_text_width(s->font, note);
             hud_text_draw(r, s->font, panel.x + (panel.w - tw) / 2, y + lh * 0.4f, note);
         }
@@ -536,6 +642,8 @@ static void handle_events(nmd_sdl *s)
                      (e.key.keysym.mod & (KMOD_ALT | KMOD_GUI)))
                 toggle_fullscreen(s);                   /* Alt+Enter (Cmd+Enter on macOS) */
             else if (e.key.keysym.sym == SDLK_p) s->paused = !s->paused;
+            else if ((e.key.keysym.sym == SDLK_F5 || e.key.keysym.sym == SDLK_F9) && s->save_base[0])
+                savestate(s, e.key.keysym.sym == SDLK_F9);  /* the current slot */
             else if (e.key.keysym.sym == SDLK_f && hud_on()) s->fd_on = !s->fd_on;   /* frame delay */
             else if (e.key.keysym.sym == SDLK_m) {
                 s->muted = !s->muted;
@@ -607,6 +715,7 @@ static void draw(nmd_sdl *s, const uint32_t *argb, int width, int height)
     SDL_RenderCopy(s->renderer, s->texture, &src, &dst);
     if (hud_on()) draw_hud(s);                          /* Caps Lock on: the HUD */
     if (s->menu_open) draw_menu(s);
+    else if (s->save_msg[0] && SDL_GetPerformanceCounter() < s->save_msg_until) draw_toast(s);
     s->fd_upload = SDL_GetPerformanceCounter() - t0;
     SDL_RenderPresent(s->renderer);
 }
@@ -892,6 +1001,12 @@ void nmd_sdl_set_options(nmd_sdl *s, const nmd_option *options, size_t count)
 {
     s->options = options;
     s->option_count = (int)(count > 48 ? 48 : count);
+}
+
+void nmd_sdl_set_savestates(nmd_sdl *s, const char *base)
+{
+    snprintf(s->save_base, sizeof s->save_base, "%s", base ? base : "");
+    if (!s->save_slot) s->save_slot = 1;
 }
 
 /* The width that fills the desktop display (as fit_width for the window): for a game whose

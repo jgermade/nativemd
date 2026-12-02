@@ -122,6 +122,10 @@ void     nmd_bus_wr16_raw(uint32_t addr, uint16_t v);
 typedef bool (*nmd_cpu_origin_fn)(uint32_t *pc, m68k_regs *regs);
 void nmd_set_cpu_origin(nmd_cpu_origin_fn fn);
 void nmd_run_c(uint32_t addr, nmd_routine_fn fn);
+void nmd_run_c_reset(void);         /* the game's code started over: no C routine running */
+/* Savestates (machine.c): the game's code starts again at entry when the next frame runs. */
+void machine_resume(uint32_t entry, uint32_t then, uint32_t then_a7);
+bool machine_resume_pending(void);
 
 /* Ask the missing-routine handler (nativemd.h); false if none ran it. */
 bool nmd_run_missing_routine(uint32_t addr, bool is_interrupt);

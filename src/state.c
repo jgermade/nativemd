@@ -23,6 +23,11 @@
  *   "NMDD", u16 version (1), u16 base path length, the base path (absolute; an NMDS
  *   file), u32 patch count, then per patch: u32 offset, u16 length, the bytes.
  * nmd_state_read reads both kinds; nmd_state_write_delta writes one.
+ *
+ * Savestate files ("NMSV", nmd_savestate_*): a state file with where the game resumes:
+ *   "NMSV", u16 version (1), u16 reserved, u32 ROM hash (FNV-1a of the image),
+ *   u32 entry, u32 then, u32 then_a7, u16 game name length, the name,
+ *   then a version 3 state file (its registers: those the entry starts with).
  */
 #define _XOPEN_SOURCE 700   /* realpath */
 #include <stdio.h>
@@ -193,21 +198,11 @@ static void reset_latches(nmd_state_image *s)
     s->psg_noise = 0; s->psg_latch = 0;
 }
 
-bool nmd_state_read(const char *path, nmd_state_image *s)
+/* An NMDS file's bytes into *s. */
+static bool parse_state(const uint8_t *buf, size_t len, nmd_state_image *s)
 {
-    size_t len;
-    uint8_t *buf = slurp(path, &len);
-    if (!buf) return false;
-    if (len >= 4 && memcmp(buf, "NMDD", 4) == 0) {
-        size_t rlen;
-        uint8_t *r2 = resolve_delta(buf, len, &rlen);
-        free(buf);
-        if (!r2) return false;
-        buf = r2;
-        len = rlen;
-    }
-    FILE *f = fmemopen(buf, len, "rb");
-    if (!f) { free(buf); return false; }
+    FILE *f = fmemopen((void *)buf, len, "rb");
+    if (!f) return false;
     reader r = { f, true };
     char magic[4];
     getn(&r, magic, 4);
@@ -215,7 +210,6 @@ bool nmd_state_read(const char *path, nmd_state_image *s)
     (void)get16(&r);
     if (!r.ok || memcmp(magic, "NMDS", 4) != 0 || version < 1 || version > STATE_VERSION) {
         fclose(f);
-        free(buf);
         return false;
     }
     for (int i = 0; i < 8; i++) s->regs.d[i] = get32(&r);
@@ -248,8 +242,25 @@ bool nmd_state_read(const char *path, nmd_state_image *s)
         (void)get16(&r);
     }
     fclose(f);
-    free(buf);
     return r.ok;
+}
+
+bool nmd_state_read(const char *path, nmd_state_image *s)
+{
+    size_t len;
+    uint8_t *buf = slurp(path, &len);
+    if (!buf) return false;
+    if (len >= 4 && memcmp(buf, "NMDD", 4) == 0) {
+        size_t rlen;
+        uint8_t *r2 = resolve_delta(buf, len, &rlen);
+        free(buf);
+        if (!r2) return false;
+        buf = r2;
+        len = rlen;
+    }
+    bool ok = parse_state(buf, len, s);
+    free(buf);
+    return ok;
 }
 
 /* ---- machine <-> image ------------------------------------------------------ */
@@ -340,4 +351,82 @@ bool nmd_state_load(const char *path)
     if (ok) nmd_state_apply(s);
     free(s);
     return ok;
+}
+
+/* ---- savestates --------------------------------------------------------------- */
+
+#define SAVESTATE_VERSION 1
+
+static uint32_t rom_hash(void)
+{
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < NMD.rom_size; i++) h = (h ^ NMD.rom[i]) * 16777619u;
+    return h;
+}
+
+static bool say(char *msg, size_t size, const char *text)
+{
+    if (msg && size) snprintf(msg, size, "%s", text);
+    return false;
+}
+
+bool nmd_savestate_save(const char *path, char *msg, size_t msg_size)
+{
+    const nmd_game *g = NMD.game;
+    if (!NMD.rom || !NMD.started || NMD.finished) return say(msg, msg_size, "the game is not running");
+    if (!g->resume) return say(msg, msg_size, "this game has no savestates");
+    if (NMD.stall_frames) return say(msg, msg_size, "not now (the game is busy)");
+    if (machine_resume_pending()) return say(msg, msg_size, "not now (a state is being loaded)");
+    nmd_resume r = { .regs = M68K };
+    const char *why = g->resume(&r);
+    if (why) return say(msg, msg_size, why);
+    if (!find_routine(r.entry)) return say(msg, msg_size, "the game's resume point has no C");
+    nmd_state_image *st = malloc(sizeof *st);
+    if (!st) return say(msg, msg_size, "out of memory");
+    nmd_state_capture(st);
+    st->regs = r.regs;
+    FILE *f = fopen(path, "wb");
+    if (!f) { free(st); if (msg) snprintf(msg, msg_size, "cannot write %s", path); return false; }
+    size_t nlen = strlen(g->name);
+    putn(f, "NMSV", 4); put16(f, SAVESTATE_VERSION); put16(f, 0);
+    put32(f, rom_hash());
+    put32(f, r.entry & 0xFFFFFF); put32(f, r.then & 0xFFFFFF); put32(f, r.then_a7);
+    put16(f, (unsigned)nlen); putn(f, g->name, nlen);
+    bool ok = write_to(f, st);
+    ok = fclose(f) == 0 && ok;
+    free(st);
+    if (!ok) { remove(path); if (msg) snprintf(msg, msg_size, "cannot write %s", path); }
+    return ok;
+}
+
+bool nmd_savestate_load(const char *path, char *msg, size_t msg_size)
+{
+    const nmd_game *g = NMD.game;
+    if (!NMD.rom || NMD.finished) return say(msg, msg_size, "the game is not running");
+    if (!g->resume) return say(msg, msg_size, "this game has no savestates");
+    size_t len;
+    uint8_t *b = slurp(path, &len);
+    if (!b) { if (msg) snprintf(msg, msg_size, "cannot read %s", path); return false; }
+    size_t nlen = len >= 26 ? be16(b + 24) : 0;
+    if (len < 26 + nlen || memcmp(b, "NMSV", 4) != 0) {
+        free(b);
+        return say(msg, msg_size, "not a savestate");
+    }
+    if (be16(b + 4) != SAVESTATE_VERSION) { free(b); return say(msg, msg_size, "a savestate of another version"); }
+    if (nlen != strlen(g->name) || memcmp(b + 26, g->name, nlen) != 0) {
+        free(b);
+        return say(msg, msg_size, "a savestate of another game");
+    }
+    if (be32(b + 8) != rom_hash()) { free(b); return say(msg, msg_size, "a savestate of another ROM"); }
+    uint32_t entry = be32(b + 12), then = be32(b + 16), then_a7 = be32(b + 20);
+    if (!find_routine(entry)) { free(b); return say(msg, msg_size, "the savestate's resume point has no C"); }
+    nmd_state_image *st = malloc(sizeof *st);
+    if (!st) { free(b); return say(msg, msg_size, "out of memory"); }
+    bool ok = parse_state(b + 26 + nlen, len - 26 - nlen, st);
+    free(b);
+    if (!ok) { free(st); return say(msg, msg_size, "a damaged savestate"); }
+    nmd_state_apply(st);
+    free(st);
+    machine_resume(entry, then, then_a7);
+    return true;
 }
