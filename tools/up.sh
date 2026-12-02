@@ -7,12 +7,16 @@
 #            sonic2: the ROM rebuilt by the client's sonic2/scripts/build_rom.sh, played by
 #            its s2-play once it has one, until then by nmd-play (all original code on the
 #            oracle CPU, this engine's hardware; no sound yet: the Z80 driver needs C)
-#   VERSION  main (default) | latest (highest vX.Y.Z tag) | vX.Y.Z | same (the branch this
-#            nativemd checkout is on) | any other branch name of nativemd-internal;
+#   VERSION  auto (default: the branch this nativemd checkout is on when nativemd-internal
+#            has one of that name, else main) | main | latest (highest vX.Y.Z tag) |
+#            vX.Y.Z | same (the branch this nativemd checkout is on) | any other branch
+#            name of nativemd-internal;
 #            git:VERSION (e.g. git:same): the same, over SSH (git@github.com:...), for
 #            accounts whose git has no HTTPS credentials for the private repository
-# Sonic 1 also fetches Sonic 1 Definitive's image (a release asset of nativemd-internal) for
-# the client's sprites mod, when gh or GITHUB_TOKEN can reach it.
+# Sonic 1 also fetches the art of the client's sprites mod (Sonic 1 Definitive's image, the
+# TOEI-style sheet: release assets of nativemd-internal) with a GitHub token: GITHUB_TOKEN,
+# else gh's (gh auth token), else the one git uses for github.com over HTTPS (git
+# credential fill: the macOS keychain once a clone over HTTPS has worked).
 # Environment: INTERNAL_REPO (clone URL), INTERNAL_DIR (default ./internal),
 #              UP_ARGS (extra s1-play options, e.g. "--scale 4 --fullscreen").
 # The clone in INTERNAL_DIR is yours to edit: with local changes it is not switched or
@@ -21,16 +25,25 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 GAME=sonic1
 case "${1:-}" in sonic1|sonic2) GAME="$1"; shift;; esac
-VERSION="${1:-main}"
+VERSION="${1:-auto}"
 REPO="${INTERNAL_REPO:-https://github.com/jgermade/nativemd-internal.git}"
 case "$VERSION" in
-    git:*) VERSION="${VERSION#git:}"; VERSION="${VERSION:-main}"
+    git:*) VERSION="${VERSION#git:}"; VERSION="${VERSION:-auto}"
            REPO="${INTERNAL_REPO:-git@github.com:jgermade/nativemd-internal.git}"; SSH=1;;
 esac
 DIR="${INTERNAL_DIR:-$ROOT/internal}"
 case "$DIR" in /*) ;; *) DIR="$ROOT/$DIR";; esac
 
-# The ref to use.
+# The ref to use. auto: this checkout's branch if nativemd-internal has it (work on both
+# repositories goes on branches of the same name), else main.
+if [ "$VERSION" = auto ]; then
+    VERSION=main
+    B="$(git -C "$ROOT" symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
+    if [ -n "$B" ] && [ "$B" != main ] &&
+       GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code --heads "$REPO" "$B" > /dev/null 2>&1; then
+        VERSION="$B"
+    fi
+fi
 case "$VERSION" in
     same)
         REF="$(git -C "$ROOT" symbolic-ref --quiet --short HEAD)" ||
@@ -111,27 +124,50 @@ fi
 # of nativemd-internal (tag sonic1-definitive-inferno), fetched once into work/s1 with gh or
 # with GITHUB_TOKEN; without either (or a client without the mod), played without it.
 DEF_TAG=sonic1-definitive-inferno
+# A release asset of nativemd-internal: fetch_asset TAG PATTERN MD5 OUT (true when OUT is
+# there and its md5 is MD5). The token: GITHUB_TOKEN, gh's, or git's for github.com.
+OWNER_REPO=$(echo "$REPO" | sed -E 's#^(https://github.com/|git@github.com:)##; s#\.git$##')
+TOKEN=""
+gh_token() {
+    [ -n "$TOKEN" ] && return 0
+    TOKEN="${GITHUB_TOKEN:-}"
+    [ -z "$TOKEN" ] && command -v gh > /dev/null && TOKEN="$(gh auth token 2> /dev/null || true)"
+    [ -z "$TOKEN" ] && TOKEN="$(printf 'protocol=https\nhost=github.com\n\n' |
+        GIT_TERMINAL_PROMPT=0 git credential fill 2> /dev/null | sed -n 's/^password=//p' || true)"
+    [ -n "$TOKEN" ]
+}
+md5_of() { python3 -c 'import hashlib,sys; print(hashlib.md5(open(sys.argv[1],"rb").read()).hexdigest())' "$1"; }
+fetch_asset() {
+    local tag="$1" pat="$2" md5="$3" out="$4" tmp="$4.part" asset
+    rm -f "$tmp"
+    if gh_token; then
+        asset=$(curl -fsSL -H "Authorization: Bearer $TOKEN" \
+                "https://api.github.com/repos/$OWNER_REPO/releases/tags/$tag" |
+                python3 -c 'import json,sys,fnmatch
+a=[x["url"] for x in json.load(sys.stdin)["assets"] if fnmatch.fnmatch(x["name"], sys.argv[1])]
+print(a[0] if a else "")' "$pat" 2> /dev/null || true)
+        [ -n "$asset" ] && curl -fsSL -H "Authorization: Bearer $TOKEN" \
+            -H "Accept: application/octet-stream" -o "$tmp" "$asset" 2> /dev/null || true
+    fi
+    if [ -f "$tmp" ] && [ "$(md5_of "$tmp")" = "$md5" ]; then mv "$tmp" "$out"; return 0; fi
+    rm -f "$tmp"
+    if [ -z "$TOKEN" ]; then
+        echo "up: no GitHub token for release $tag (set GITHUB_TOKEN, or gh auth login, or clone over HTTPS once)" >&2
+    else
+        echo "up: release $tag of $OWNER_REPO could not be fetched with the token found" >&2
+    fi
+    return 1
+}
+
 DEF_MD5=5303e3ea5bc1a08b05c5cb52dda0d115
 DEF="$W/s1/s1definitive.bin"
 DEF_ARGS=()
 if grep -q 'sonic-sprites-file=' "$DIR/sonic1/src/mods.c" 2>/dev/null; then
     if [ ! -f "$DEF" ]; then
-        TMP="$DEF.part"; rm -f "$TMP"
-        OWNER_REPO=$(echo "$REPO" | sed -E 's#^(https://github.com/|git@github.com:)##; s#\.git$##')
-        if command -v gh > /dev/null && gh release download "$DEF_TAG" -R "$OWNER_REPO" -p '*.bin' -O "$TMP" 2> /dev/null; then :
-        elif [ -n "${GITHUB_TOKEN:-}" ]; then
-            ASSET=$(curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" \
-                    "https://api.github.com/repos/$OWNER_REPO/releases/tags/$DEF_TAG" |
-                    python3 -c 'import json,sys; print(json.load(sys.stdin)["assets"][0]["url"])' 2> /dev/null || true)
-            [ -n "$ASSET" ] && curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" \
-                -H "Accept: application/octet-stream" -o "$TMP" "$ASSET" || true
-        fi
-        # md5 with python3 (macOS has no md5sum; python3 is needed for the build anyway)
-        if [ -f "$TMP" ] && [ "$(python3 -c 'import hashlib,sys; print(hashlib.md5(open(sys.argv[1],"rb").read()).hexdigest())' "$TMP")" = "$DEF_MD5" ]; then
-            mv "$TMP" "$DEF"; echo "up: Sonic 1 Definitive's image fetched (release $DEF_TAG)"
+        if fetch_asset "$DEF_TAG" '*.bin' "$DEF_MD5" "$DEF"; then
+            echo "up: Sonic 1 Definitive's image fetched (release $DEF_TAG)"
         else
-            rm -f "$TMP"
-            echo "up: Sonic 1 Definitive's sprites not available (release $DEF_TAG: needs gh logged in, or GITHUB_TOKEN)" >&2
+            echo "up: Sonic 1 Definitive's sprites not available" >&2
         fi
     fi
     if [ -f "$DEF" ]; then
@@ -139,7 +175,7 @@ if grep -q 'sonic-sprites-file=' "$DIR/sonic1/src/mods.c" 2>/dev/null; then
         echo "up: Sonic's sprites from Sonic 1 Definitive ($DEF); the menu (Mods) switches them"
     fi
 else
-    echo "up: this nativemd-internal has no Sonic 1 Definitive sprites mod (try INTERNAL=same)" >&2
+    echo "up: this nativemd-internal ($KIND $REF) has no Sonic 1 Definitive sprites mod (try INTERNAL=same)" >&2
 fi
 # The TOEI-style sheet ("(Kinda) Toei Sonic Sprites (V.2)" by Welber13 (Dashboy), free to use
 # with credit): its PNG, a release asset of nativemd-internal (tag toei-sonic1-v2), fetched
@@ -150,25 +186,15 @@ TOEI_PNG="$W/s1/toei-sheet.png"
 TOEI_PACK="$W/s1/toei-sheet.bin"
 if [ -f "$DIR/sonic1/scripts/sprite_sheet_pack.py" ]; then
     if [ ! -f "$TOEI_PNG" ]; then
-        TMP="$TOEI_PNG.part"; rm -f "$TMP"
-        OWNER_REPO=$(echo "$REPO" | sed -E 's#^(https://github.com/|git@github.com:)##; s#\.git$##')
-        if command -v gh > /dev/null && gh release download "$TOEI_TAG" -R "$OWNER_REPO" -p '*.png' -O "$TMP" 2> /dev/null; then :
-        elif [ -n "${GITHUB_TOKEN:-}" ]; then
-            ASSET=$(curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" \
-                    "https://api.github.com/repos/$OWNER_REPO/releases/tags/$TOEI_TAG" |
-                    python3 -c 'import json,sys; print(json.load(sys.stdin)["assets"][0]["url"])' 2> /dev/null || true)
-            [ -n "$ASSET" ] && curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" \
-                -H "Accept: application/octet-stream" -o "$TMP" "$ASSET" || true
-        fi
-        if [ -f "$TMP" ] && [ "$(python3 -c 'import hashlib,sys; print(hashlib.md5(open(sys.argv[1],"rb").read()).hexdigest())' "$TMP")" = "$TOEI_MD5" ]; then
-            mv "$TMP" "$TOEI_PNG"; echo "up: the TOEI sheet fetched (release $TOEI_TAG)"
+        if fetch_asset "$TOEI_TAG" '*.png' "$TOEI_MD5" "$TOEI_PNG"; then
+            echo "up: the TOEI sheet fetched (release $TOEI_TAG)"
         else
-            rm -f "$TMP"; echo "up: the TOEI sheet not available (release $TOEI_TAG: needs gh logged in, or GITHUB_TOKEN)" >&2
+            echo "up: the TOEI sheet not available" >&2
         fi
     fi
     if [ -f "$TOEI_PNG" ] && { [ ! -f "$TOEI_PACK" ] || [ "$DIR/sonic1/scripts/sprite_sheet_pack.py" -nt "$TOEI_PACK" ]; }; then
         python3 -I "$DIR/sonic1/scripts/sprite_sheet_pack.py" "$TOEI_PNG" "$W/s1/s1built.bin" "$TOEI_PACK" > /dev/null ||
-            rm -f "$TOEI_PACK"
+            { rm -f "$TOEI_PACK"; echo "up: the TOEI sheet could not be packed (sprite_sheet_pack.py failed)" >&2; }
     fi
     if [ -f "$TOEI_PACK" ]; then
         DEF_ARGS+=(--mod "sonic-sprites-toei=$TOEI_PACK")
