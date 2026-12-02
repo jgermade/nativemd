@@ -44,13 +44,8 @@ static unsigned wide_off(unsigned width) { return width > 320 ? (width - 320) / 
 typedef struct { uint8_t col, pri, tr, fx; uint32_t argb; } px;   /* fx: an hblend tile */
 
 /* A tile pixel through the art pack's entry (pack.c): row / col of the stored tile. */
-/* A plane cell's place, for a pattern's variants: a fixed hash of its name-table cell. */
-static unsigned cell_place(unsigned cx, unsigned cy, unsigned which)
-{
-    uint32_t h = cx * 0x9E3779B1u ^ cy * 0x85EBCA77u ^ which * 0xC2B2AE3Du;
-    h ^= h >> 15; h *= 0x2C1B3C6Du; h ^= h >> 12;
-    return h;
-}
+/* A plane cell's place, for a pattern's variants (pack.c hashes it). */
+static unsigned cell_place(unsigned cx, unsigned cy, unsigned which) { return (cx & 0xFF) | (cy & 0xFF) << 8 | which << 16; }
 
 static px pack_pixel(const pack_entry *e, uint8_t pal, uint8_t p, uint8_t pri, unsigned row, unsigned col,
                      unsigned layer, unsigned place)    /* NMD_PACK_PLANE_A ...; place: cell_place */

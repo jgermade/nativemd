@@ -178,6 +178,9 @@ void nmd_pack_pattern(const uint8_t pattern[32], int palette, const uint8_t repl
  * plane does not repeat its look (e.g. noise): the same cell keeps its variant (no flicker,
  * nothing changes while scrolling); a period of the plane's size. Sprites use the first. */
 void nmd_pack_pattern_variants(const uint8_t pattern[32], int palette, int n, const uint8_t replacements[][32]);
+/* The variants picked by the cell's column only: every cell of a column of the plane draws the
+ * same one (e.g. something that runs down the column across tiles: one variant all along). */
+void nmd_pack_variants_by_column(const uint8_t pattern[32], int palette, bool on);
 /* nmd_pack_alpha with one alpha per colour index 0-15 (e.g. highlights opaque, the rest see-through). */
 void nmd_pack_alphas(const uint8_t pattern[32], int palette, const uint8_t alpha[16]);
 void nmd_pack_image(const uint8_t pattern[32], int palette, const uint32_t argb[64]);

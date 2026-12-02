@@ -25,6 +25,7 @@ typedef struct pack_entry {
     bool     has_pattern;
     uint8_t  repl[4][32];       /* has_pattern: the pattern(s) drawn instead (4 bits a pixel) */
     uint8_t  variants;          /* how many (1-4): a cell picks one by its place */
+    bool     by_column;         /* the place is the cell's column only (a column of cells: one variant) */
     uint8_t  hblend;            /* layers (NMD_PACK_*) where the picture is blended across columns */
     uint32_t image[64];         /* 0xAARRGGBB, row-major, unflipped */
 } pack_entry;
@@ -144,10 +145,20 @@ uint8_t pack_entry_alpha(const pack_entry *e, unsigned index) { return e->alpha[
 bool pack_entry_has_image(const pack_entry *e) { return e->has_image; }
 
 /* The colour index at (row, col) of the stored tile: the replacement pattern's, else p. */
+/* A plane cell's place (cx | cy << 8 | layer << 16) hashed: which variant it draws. */
+static unsigned place_hash(unsigned place, bool by_column)
+{
+    uint32_t cx = place & 0xFF, cy = by_column ? 0 : (place >> 8) & 0xFF, w = place >> 16;
+    uint32_t h = cx * 0x9E3779B1u ^ cy * 0x85EBCA77u ^ w * 0xC2B2AE3Du;
+    h ^= h >> 15; h *= 0x2C1B3C6Du; h ^= h >> 12;
+    return h;
+}
+
 unsigned pack_entry_index(const pack_entry *e, unsigned p, unsigned row, unsigned col, unsigned place)
 {
     if (!e->has_pattern) return p;
-    uint8_t b = e->repl[e->variants > 1 ? place % e->variants : 0][(row & 7) * 4 + ((col & 7) >> 1)];
+    unsigned v = e->variants > 1 ? place_hash(place, e->by_column) % e->variants : 0;
+    uint8_t b = e->repl[v][(row & 7) * 4 + ((col & 7) >> 1)];
     return (col & 1) ? (b & 0x0Fu) : (b >> 4u);
 }
 
@@ -168,6 +179,13 @@ void nmd_pack_pattern_variants(const uint8_t pattern[32], int palette, int n, co
     e->has_pattern = true;
     e->variants = (uint8_t)n;
     for (int i = 0; i < n; i++) memcpy(e->repl[i], replacements[i], 32);
+    invalidate();
+}
+
+void nmd_pack_variants_by_column(const uint8_t pattern[32], int palette, bool on)
+{
+    pack_entry *e = add(pattern, palette);
+    e->by_column = on;
     invalidate();
 }
 unsigned pack_entry_hblend(const pack_entry *e) { return e->hblend; }

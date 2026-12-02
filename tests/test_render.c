@@ -252,6 +252,11 @@ static void test_pack(void)
     bool same = true;
     for (unsigned c = 0; c < 16; c++) same &= pixel((int)c * 8, 32) == seen[c];
     CHECK(distinct > 1 && same, "pack: variants by place (%d distinct, stable %d)", distinct, same);
+    /* By column: plane B's cells (0, 4) and (0, 5) with the tile draw the same variant. */
+    put16(0xE000 + (5 * 64 + 0) * 2, 0x0002);
+    nmd_pack_variants_by_column(green, -1, true);
+    nmd_run_frames(1);
+    CHECK(pixel(0, 32) == pixel(0, 40), "pack: variants by column: %08X %08X", pixel(0, 32), pixel(0, 40));
 
     nmd_pack_clear();
     nmd_run_frames(1);
