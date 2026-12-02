@@ -59,7 +59,8 @@
  * return to the page. Keyboard: the arrows, A / Enter / Space (A), S / Backspace / Esc (B),
  * D (C), and Start (Enter held) closes it. It opens again as it was left. Buttons held when
  * it closes reach the game only once released. F5 / F9 save to / load from the current
- * slot while playing, with a message on the picture for 2 s.
+ * slot while playing, with a message on the picture for 2 s. H shows or hides the game's
+ * collision boxes (nmd_game.boxes; also Graphic options' "Collision boxes").
  */
 #include <math.h>
 #include <stdio.h>
@@ -160,6 +161,8 @@ struct nmd_sdl {
     hud_font           *font_live;           /* the game's lives at the top right (no status image) */
     bool              (*status_image)(uint32_t *argb, int max_w, int max_h, int *w, int *h);
     bool              (*menu_allowed)(void);   /* the game lets the menu open now (NULL: always) */
+    int               (*boxes)(nmd_box *out, int max);   /* the game's collision boxes (NULL: none) */
+    bool                show_boxes;          /* the collision boxes drawn on the picture (H) */
     SDL_Texture        *status_tex;          /* the game's status as it draws it, read when the menu opens */
     int                 status_w, status_h;
     SDL_Texture        *live_icon;
@@ -394,7 +397,7 @@ static void open_first_pad(nmd_sdl *s)
 
 /* ---- The menu ------------------------------------------------------------------------ */
 enum { M_CONTINUE, M_SCALE, M_FULLSCREEN, M_VSYNC, M_DELAY, M_EARLY, M_STATS, M_OPTION, M_QUIT, M_HEADER,
-       M_SLOTS, M_SMOOTH, M_GRAPHICS, M_MODS, M_MENUKEY, M_GAMESTART };
+       M_SLOTS, M_SMOOTH, M_GRAPHICS, M_MODS, M_MENUKEY, M_GAMESTART, M_BOXES };
 #define SAVE_SLOTS 4
 typedef struct { int kind, option; const char *text; } menu_item;
 
@@ -419,6 +422,7 @@ static int menu_items(const nmd_sdl *s, menu_item *it)
     if (s->menu_page == 1) {
         static const int video[] = { M_SCALE, M_FULLSCREEN, M_VSYNC, M_DELAY, M_EARLY, M_SMOOTH, M_STATS, M_MENUKEY };
         for (int i = 0; i < 8; i++) it[n++] = (menu_item){ video[i], -1, NULL };
+        if (s->boxes) it[n++] = (menu_item){ M_BOXES, -1, NULL };   /* the game reports them */
         for (int i = 0; i < s->option_count; i++)
             if (!strcmp(option_section(&s->options[i]), "Graphics")) it[n++] = (menu_item){ M_OPTION, i, NULL };
         return n;
@@ -642,6 +646,7 @@ static int menu_text(const nmd_sdl *s, menu_item m, const char **label, char *va
     case M_DELAY:      *label = "Frame delay";
         snprintf(value, vsize, "%s", !s->fd_on ? "off" : s->vsync_paces ? "on" : "on (idle: needs VSync pacing)");
         return 2;
+    case M_BOXES:      *label = "Collision boxes"; snprintf(value, vsize, "%s", off_on[s->show_boxes]); return 2;
     case M_EARLY:      *label = "Early display"; snprintf(value, vsize, "%s", off_on[nmd_get_early_display()]); return 2;
     case M_STATS: {
         static const char *const names[] = { "off", "compact", "full" };
@@ -683,6 +688,7 @@ static void menu_change(nmd_sdl *s, menu_item m, int dir)
     case M_VSYNC:      s->vsync = !s->vsync; update_vsync(s); break;
     case M_DELAY:      s->fd_on = !s->fd_on; break;
     case M_EARLY:      nmd_set_early_display(!nmd_get_early_display()); break;
+    case M_BOXES:      s->show_boxes = !s->show_boxes; break;
     case M_STATS:      s->hud_mode = ((s->hud_mode + dir) % 3 + 3) % 3; break;
     case M_SMOOTH:     nmd_set_smoothing(((nmd_get_smoothing() + dir) % 9 + 9) % 9); break;
     case M_GRAPHICS: case M_MODS: case M_SLOTS: return;
@@ -710,6 +716,7 @@ static bool menu_default(const nmd_sdl *s, menu_item m)
     case M_SMOOTH:     return nmd_get_smoothing() == s->def_smoothing;
     case M_STATS:      return s->hud_mode == s->def_hud;
     case M_MENUKEY:    return s->menu_start_tap == s->def_menu_start;
+    case M_BOXES:      return !s->show_boxes;
     case M_OPTION: {
         const nmd_option *o = &s->options[m.option];
         return !o->get || o->get() == s->opt_def[m.option];
@@ -1298,6 +1305,7 @@ static void handle_events(nmd_sdl *s)
                      (e.key.keysym.mod & (KMOD_ALT | KMOD_GUI)))
                 toggle_fullscreen(s);                   /* Alt+Enter (Cmd+Enter on macOS) */
             else if (e.key.keysym.sym == SDLK_p) s->paused = !s->paused;
+            else if (e.key.keysym.sym == SDLK_h && s->boxes) s->show_boxes = !s->show_boxes;   /* collision boxes */
             else if ((e.key.keysym.sym == SDLK_F5 || e.key.keysym.sym == SDLK_F9) && s->save_base[0])
                 savestate(s, e.key.keysym.sym == SDLK_F9);  /* the current slot */
             else if (e.key.keysym.sym == SDLK_f && hud_on()) s->fd_on = !s->fd_on;   /* frame delay */
@@ -1405,6 +1413,42 @@ static void draw_blur(nmd_sdl *s, const uint32_t *argb, int width, int height, i
     SDL_UnlockTexture(s->blur_tex);
 }
 
+/*
+ * The game's collision boxes (nmd_game.boxes; H or Graphic options' "Collision boxes") over
+ * the picture: each filled faintly and outlined in its kind's colour, the player's green, an
+ * enemy's orange, an item's yellow, what hurts red, the rest violet. The boxes are in the
+ * view's pixels (w1 x h1 the console's picture: the view in its middle when it is wider),
+ * drawn in the window's own pixels so the outlines stay one pixel thin at any scale.
+ */
+static void draw_boxes(nmd_sdl *s, int w1, int h1)
+{
+    static nmd_box box[256];
+    int n = s->boxes(box, 256);
+    if (n <= 0) return;
+    static const uint8_t col[5][3] = { { 60, 230, 90 }, { 255, 150, 40 }, { 255, 225, 60 }, { 255, 50, 50 }, { 190, 110, 255 } };
+    SDL_Renderer *r = s->renderer;
+    SDL_Rect vp;
+    float sx, sy;
+    SDL_RenderGetViewport(r, &vp);                     /* the picture's place in the window */
+    SDL_RenderGetScale(r, &sx, &sy);
+    int lw = w1 > 320 ? w1 : 320, view = w1 >= 320 ? 320 : w1;
+    float kx = (float)lw / (float)w1, off = (float)(w1 - view) / 2;   /* H32: stretched to 320 */
+    SDL_RenderSetLogicalSize(r, 0, 0);
+    SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
+    float ox = (float)vp.x * sx, oy = (float)vp.y * sy, px = kx * sx, py = sy;
+    for (int i = 0; i < n; i++) {
+        int k = box[i].kind >= 0 && box[i].kind < 5 ? box[i].kind : NMD_BOX_SPECIAL;
+        SDL_FRect b = { ox + ((float)box[i].x + off) * px, oy + (float)box[i].y * py,
+                        (float)box[i].w * px, (float)box[i].h * py };
+        SDL_SetRenderDrawColor(r, col[k][0], col[k][1], col[k][2], 50);
+        SDL_RenderFillRectF(r, &b);
+        SDL_SetRenderDrawColor(r, col[k][0], col[k][1], col[k][2], 230);
+        SDL_RenderDrawRectF(r, &b);
+    }
+    SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE);
+    SDL_RenderSetLogicalSize(r, lw, h1);
+}
+
 static void draw(nmd_sdl *s, const uint32_t *argb, int width, int height)
 {
     unsigned fit = fit_width(s);
@@ -1436,6 +1480,7 @@ static void draw(nmd_sdl *s, const uint32_t *argb, int width, int height)
     int lw = w1 > 320 ? w1 : 320;
     SDL_Rect src = { 0, 0, width, height }, dst = { 0, 0, lw, h1 };
     SDL_RenderCopy(s->renderer, s->texture, &src, &dst);
+    if (s->show_boxes && s->boxes && !s->menu_open) draw_boxes(s, w1, h1);
     float pb = s->menu_open && s->menu_page ? bar_progress(s) : 0;
     if (s->menu_open && pb < 1) {                       /* behind the menu: the picture blurred, */
         float fade = ease(open_age(s), 0, 0.18) * (1 - pb);   /* fading in (out into the bar) */
@@ -1911,6 +1956,7 @@ void nmd_sdl_set_options(nmd_sdl *s, const nmd_option *options, size_t count)
 
 void nmd_sdl_set_place(nmd_sdl *s, void (*place)(char *out, size_t size)) { s->place = place; }
 void nmd_sdl_set_counters(nmd_sdl *s, int (*counters)(nmd_counter *out, int max)) { s->counters = counters; }
+void nmd_sdl_set_boxes(nmd_sdl *s, int (*boxes)(nmd_box *out, int max)) { s->boxes = boxes; }
 void nmd_sdl_set_menu_allowed(nmd_sdl *s, bool (*allowed)(void)) { s->menu_allowed = allowed; }
 void nmd_sdl_set_status_image(nmd_sdl *s, bool (*status_image)(uint32_t *argb, int max_w, int max_h, int *w, int *h))
 {
