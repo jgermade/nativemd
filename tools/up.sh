@@ -158,7 +158,9 @@ print(a[0] if a else "")' "$pat" 2> /dev/null || true)
         [ -n "$asset" ] && curl -fsSL -H "Authorization: Bearer $tok" \
             -H "Accept: application/octet-stream" -o "$tmp" "$asset" 2> /dev/null || true
         if [ -f "$tmp" ] && [ "$(md5_of "$tmp")" = "$md5" ]; then mv "$tmp" "$out"; return 0; fi
-        tried="$tried${tried:+, }$src"
+        local who; who=$(curl -fsSL -H "Authorization: Bearer $tok" https://api.github.com/user 2> /dev/null |
+              python3 -c 'import json,sys; print(json.load(sys.stdin)["login"])' 2> /dev/null || echo "invalid token")
+        tried="$tried${tried:+, }$src: $who"
     done < <(tokens)
     rm -f "$tmp"
     if [ -z "$tried" ]; then
