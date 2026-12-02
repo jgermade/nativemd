@@ -62,7 +62,7 @@ static px pack_pixel(const pack_entry *e, uint8_t pal, uint8_t p, uint8_t pri, u
         p = (uint8_t)pack_entry_index(e, p, row, col, place, ax, ay);   /* a replacement pattern's, if any */
         alpha = pack_entry_alpha(e, p);
         if (p && alpha) r.col = (uint8_t)(pal + p);
-        uint32_t s = pack_entry_streak(e, place, ax, ay);
+        uint32_t s = alpha == 255 && r.col ? 0 : pack_entry_streak(e, place, ax, ay);   /* not over opaque pixels */
         if (s >> 24) {                                  /* a drop over it */
             unsigned sa = s >> 24;
             uint32_t c = 0xFF000000u | (s & 0xFFFFFFu);      /* nothing under it: the drop's colour */

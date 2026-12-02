@@ -282,7 +282,8 @@ static void test_pack(void)
     static uint16_t heads[512];
     static uint8_t lens[512];
     heads[3] = 39; lens[3] = 4;
-    nmd_pack_streaks(green, -1, 0xFFFFFFFFu, 0x00FFFFFFu);
+    nmd_pack_alpha(green, -1, 0);                       /* the tile's own pixels hidden (drops */
+    nmd_pack_streaks(green, -1, 0xFFFFFFFFu, 0x00FFFFFFu);   /* are not drawn over opaque ones) */
     nmd_pack_streak_state(1, 1, heads, lens);
     nmd_run_frames(1);
     uint32_t above_tail = pixel(3, 35);

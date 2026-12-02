@@ -195,7 +195,7 @@ void nmd_pack_column_signal(const uint8_t pattern[32], int palette, const uint8_
  * (head_argb) and a tail running up from it, its colour and alpha going linearly to
  * tail_argb at its end, blended over the tile as drawn (its pattern, alphas). The drops
  * are the plane's: nmd_pack_streak_state gives, for each of its 512 pixel columns,
- * per_column (up to 4) heads (the plane's y, wrapping at its height) and lengths (0: none);
+ * per_column (up to 16) heads (the plane's y, wrapping at its height) and lengths (0: none);
  * the game moves them each frame (e.g. rain or a waterfall's drops at their own speeds).
  */
 void nmd_pack_streaks(const uint8_t pattern[32], int palette, uint32_t head_argb, uint32_t tail_argb);

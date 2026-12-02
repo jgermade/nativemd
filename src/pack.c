@@ -206,8 +206,8 @@ void nmd_pack_column_offsets(int plane, const uint8_t offsets[512])
 }
 
 /* Streaks: drops running down plane columns (nmd_pack_streak_state). */
-static uint16_t streak_y[2][512][4];
-static uint8_t streak_len[2][512][4], streak_n[2];
+static uint16_t streak_y[2][512][16];
+static uint8_t streak_len[2][512][16], streak_n[2];
 static unsigned plane_height[2] = { 256, 256 };
 
 void nmd_pack_streaks(const uint8_t pattern[32], int palette, uint32_t head_argb, uint32_t tail_argb)
@@ -222,7 +222,7 @@ void nmd_pack_streaks(const uint8_t pattern[32], int palette, uint32_t head_argb
 void nmd_pack_streak_state(int plane, int per_column, const uint16_t *head, const uint8_t *length)
 {
     if ((plane != 0 && plane != 1) || per_column < 0) return;
-    if (per_column > 4) per_column = 4;
+    if (per_column > 16) per_column = 16;
     streak_n[plane] = (uint8_t)per_column;
     for (int x = 0; x < 512; x++)
         for (int k = 0; k < per_column; k++) {
