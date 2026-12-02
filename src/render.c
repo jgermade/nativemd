@@ -720,6 +720,139 @@ static void xbr_at(int l, unsigned w, unsigned h, unsigned x, unsigned y, unsign
     for (int t = 0; t < 4; t++) xbr_corner(nf, xbr_n_at[t], f, o, xbr_o_at[t][f]);
 }
 
+
+/*
+ * Soft edges, long steps: MLAA (morphological antialiasing) on each element's outline. EPX
+ * rounds 45-degree steps only; a steep or shallow staircase (a spike's sides: one pixel
+ * across every 3-4 rows) kept its steps. Along each boundary between an element's pixel and
+ * an empty one (in its own layer: elements stay apart), a straight run of 2 or more pixels
+ * whose ends both step the same way (a staircase, MLAA's "Z") is crossed by the line through
+ * the middles of the two steps; each pixel on either side gets the share of it the line
+ * leaves to the element: the element's pixel less coverage (its transparency), the empty
+ * pixel some of the element (the neighbour's colour). Runs along columns (steep) and rows
+ * (shallow). In soft edges such a pixel's layer takes that one value for its 9 sub-pixels.
+ */
+static uint8_t ml_in[4][NMD_FB_HEIGHT][NMD_FB_WIDTH];   /* the element pixel's coverage, 255: whole */
+static uint8_t ml_out[4][NMD_FB_HEIGHT][NMD_FB_WIDTH];  /* an empty pixel's coverage by a neighbour */
+static uint8_t ml_from[4][NMD_FB_HEIGHT][NMD_FB_WIDTH]; /* that neighbour: 0 left, 1 right, 2 up, 3 down */
+
+static uint8_t ml_id(int l, bool horiz, int a, int c) { return horiz ? lay[l][c][a].id : lay[l][a][c].id; }
+
+/* Layer l's boundaries between across-positions b - 1 and b, along a: element on side s. */
+static int ml_edge(int l, bool horiz, int a, int b, int s, int na, int nc, uint8_t *id)
+{
+    if (a < 0 || a >= na || b < 1 || b >= nc) return 0;
+    uint8_t in = ml_id(l, horiz, a, s > 0 ? b : b - 1), out = ml_id(l, horiz, a, s > 0 ? b - 1 : b);
+    if (!in || out) return 0;                           /* element against empty only */
+    if (*id && in != *id) return 0;
+    *id = in;
+    return 1;
+}
+
+/* A run along boundary b (side s), along-positions a0..a1, of element id: its coverages
+ * when its two ends step the same way. */
+static void ml_run(int l, bool horiz, int b, int s, int a0, int a1, uint8_t id, int na, int nc)
+{
+    int k = a1 - a0 + 1;
+    if (k < 2) return;
+    uint8_t t1 = id, t2 = id, b1 = id, b2 = id;
+    int dt = ml_edge(l, horiz, a0 - 1, b + 1, s, na, nc, &t1) ? 1 : ml_edge(l, horiz, a0 - 1, b - 1, s, na, nc, &t2) ? -1 : 0;
+    int db = ml_edge(l, horiz, a1 + 1, b + 1, s, na, nc, &b1) ? 1 : ml_edge(l, horiz, a1 + 1, b - 1, s, na, nc, &b2) ? -1 : 0;
+    if (!dt || dt != -db) return;                       /* not a staircase */
+    int ex = s > 0 ? b : b - 1, ox = s > 0 ? b - 1 : b;
+    for (int j = 0; j < k; j++) {
+        double u = dt * (0.5 - (j + 0.5) / k);
+        double cin = 1 - s * u, cout = -s * u;
+        int A = a0 + j;
+        unsigned ix = (unsigned)(horiz ? A : ex), iy = (unsigned)(horiz ? ex : A);
+        unsigned qx = (unsigned)(horiz ? A : ox), qy = (unsigned)(horiz ? ox : A);
+        if (cin < 1) {
+            uint8_t v = (uint8_t)(cin * 255 + 0.5);
+            if (v < ml_in[l][iy][ix]) ml_in[l][iy][ix] = v;
+        }
+        if (cout > 0) {
+            uint8_t v = (uint8_t)(cout * 255 + 0.5);
+            if (v > ml_out[l][qy][qx]) {
+                ml_out[l][qy][qx] = v;
+                ml_from[l][qy][qx] = (uint8_t)(horiz ? (s > 0 ? 3 : 2) : (s > 0 ? 1 : 0));
+            }
+        }
+    }
+}
+
+/* All runs of layer l, both directions, scanning the picture row by row (memory order): a
+ * run along a row (horizontal boundaries) ends within the row; one along a column (vertical
+ * boundaries) is kept open per boundary and side until a row breaks it. */
+static void ml_pass(int l, unsigned w, unsigned h)
+{
+    static int vstart[2][NMD_FB_WIDTH];
+    static uint8_t vid[2][NMD_FB_WIDTH];
+    memset(vid, 0, sizeof vid);
+    for (unsigned y = 0; y <= h; y++) {
+        /* vertical boundaries b (between x = b - 1 and b) at row y */
+        for (unsigned b = 1; b < w; b++)
+            for (int si = 0; si < 2; si++) {
+                int s = si ? 1 : -1;
+                uint8_t id = 0;
+                bool e = false;
+                if (y < h) {
+                    unsigned in = s > 0 ? b : b - 1;
+                    e = (lay_edge[y][in] >> l & 1) && ml_edge(l, false, (int)y, (int)b, s, (int)h, (int)w, &id);
+                }
+                if (vid[si][b] && (!e || id != vid[si][b])) {   /* the open run ends */
+                    ml_run(l, false, (int)b, s, vstart[si][b], (int)y - 1, vid[si][b], (int)h, (int)w);
+                    vid[si][b] = 0;
+                }
+                if (e && !vid[si][b]) { vid[si][b] = id; vstart[si][b] = (int)y; }
+            }
+        if (y == 0 || y >= h) continue;
+        /* horizontal boundary b = y (between rows y - 1 and y), runs along x */
+        for (int si = 0; si < 2; si++) {
+            int s = si ? 1 : -1;
+            unsigned in = s > 0 ? y : y - 1;
+            for (int a = 0; a < (int)w;) {
+                uint8_t id = 0;
+                if (!(lay_edge[in][a] >> l & 1) || !ml_edge(l, true, a, (int)y, s, (int)w, (int)h, &id)) { a++; continue; }
+                int a0 = a;
+                while (a + 1 < (int)w) { uint8_t i2 = id; if (!ml_edge(l, true, a + 1, (int)y, s, (int)w, (int)h, &i2)) break; a++; }
+                ml_run(l, true, (int)y, s, a0, a, id, (int)w, (int)h);
+                a++;
+            }
+        }
+    }
+}
+
+static void ml_layers(unsigned w, unsigned h)
+{
+    for (int l = 0; l < 4; l++) {
+        if (!lay_used[l]) continue;
+        for (unsigned y = 0; y < h; y++) {
+            memset(ml_in[l][y], 255, w);
+            memset(ml_out[l][y], 0, w);
+        }
+        ml_pass(l, w, h);
+    }
+}
+
+/* Layer l's pixel (x, y) as MLAA leaves it (*m), when it changed it. */
+static bool ml_pixel(int l, unsigned x, unsigned y, lp *m)
+{
+    const lp *E = &lay[l][y][x];
+    if (E->id && ml_in[l][y][x] < 255) {
+        *m = *E;
+        m->tr = (uint8_t)(255u - (255u - E->tr) * ml_in[l][y][x] / 255u);
+        return true;
+    }
+    if (!E->id && ml_out[l][y][x]) {
+        static const int dx[4] = { -1, 1, 0, 0 }, dy[4] = { 0, 0, -1, 1 };
+        const lp *n = &lay[l][(int)y + dy[ml_from[l][y][x]]][(int)x + dx[ml_from[l][y][x]]];
+        *m = *n;
+        m->tr = (uint8_t)(255u - (255u - n->tr) * ml_out[l][y][x] / 255u);
+        return true;
+    }
+    return false;
+}
+
 /* The finished picture with smoothing: soft edges at 1x, or the scaled picture. */
 static void finish(void)
 {
@@ -733,6 +866,7 @@ static void finish(void)
      * contours rounded, not blurred; elements apart). Computed only where a layer has an
      * edge: elsewhere the 9 pixels are the pixel itself and so is their average. */
     if (smoothing == 1) {
+        ml_layers(width, lines);
         for (unsigned y = 0; y < lines; y++) {
             if (lay_kind[y]) continue;
             for (unsigned x = lay_blank[y][0]; x < width - lay_blank[y][1]; x++) {
@@ -745,8 +879,12 @@ static void finish(void)
                  * a sub-pixel equal to the source pixel in every layer is the source's
                  * colour, composed once. */
                 lp sub[4][9];
-                for (int l = 0; l < 4; l++)
-                    if (edge >> l & 1) epx_at(l, width, lines, x, y, 3, sub[l]);
+                for (int l = 0; l < 4; l++) {
+                    if (!(edge >> l & 1)) continue;
+                    lp m;
+                    if (ml_pixel(l, x, y, &m)) for (int i = 0; i < 9; i++) sub[l][i] = m;   /* MLAA's */
+                    else epx_at(l, width, lines, x, y, 3, sub[l]);
+                }
                 /* the source's colour: the line as drawn (its layers composed alike) */
                 uint32_t ce = lay_hblend[y] ? compose_lp(E[0], E[1], E[2], E[3], lay_backdrop[y])
                                             : nmd_fb[y * NMD_FB_WIDTH + x];
