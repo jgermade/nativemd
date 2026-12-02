@@ -45,7 +45,8 @@
  * (an option's note says when one waits, e.g. for the next level); Quit. Up / Down choose,
  * Left / Right change; Enter / A on an option shows it alone in a bar at the bottom (the
  * picture uncovered, redrawn after each change: nmd_render_again), where Up / Down step
- * through the options and Enter goes back to the whole menu; Esc / B / Back return to the
+ * through the options and Enter goes back to the whole menu, as does stepping past the
+ * first or the last option (the whole menu then on the item reached); Esc / B / Back return to the
  * game. It opens again as it was left (the item, the bar or the whole menu). Buttons held when it closes
  * reach the game only once released (Enter would otherwise press Start).
  *
@@ -471,11 +472,19 @@ static void menu_key(nmd_sdl *s, int key)   /* 'u' 'd' 'l' 'r' 'e' (enter) 'b' (
     if (key != 'e') s->save_msg[0] = 0;                 /* a message lasts until the next key */
     switch (key) {
     case 'u': case 'd': {
+        if (s->menu_bar) {                              /* the bar: settings only, no wrap */
+            int i = s->menu_sel, step = key == 'u' ? -1 : 1;
+            do i += step; while (i >= 0 && i < n && it[i].kind == M_HEADER);
+            if (i < 0 || i >= n || it[i].kind == M_CONTINUE || it[i].kind == M_QUIT ||
+                it[i].kind == M_SAVE || it[i].kind == M_LOAD) {
+                s->menu_bar = false;                    /* past the first or last: the whole menu */
+                if (i >= 0 && i < n) s->menu_sel = i;   /* on the item reached (Save, Quit...) */
+            } else s->menu_sel = i;
+            break;
+        }
         int step = key == 'u' ? n - 1 : 1;
-        do s->menu_sel = (s->menu_sel + step) % n;      /* the bar: settings only */
-        while (it[s->menu_sel].kind == M_HEADER ||
-               (s->menu_bar && (it[s->menu_sel].kind == M_CONTINUE || it[s->menu_sel].kind == M_QUIT ||
-                                it[s->menu_sel].kind == M_SAVE || it[s->menu_sel].kind == M_LOAD)));
+        do s->menu_sel = (s->menu_sel + step) % n;
+        while (it[s->menu_sel].kind == M_HEADER);
         break;
     }
     case 'l': if (!action) menu_change(s, it[s->menu_sel], -1); break;
