@@ -387,8 +387,9 @@ void nmd_wide_blank(unsigned left, unsigned right)
  * with every pixel's colour as that line shows it (mid-screen palette and scroll changes
  * kept), priority, transparency and element; at the frame's end (nmd_render_finish):
  * - soft edges (1): the steps of each element's outline filled outward: a pixel behind an
- *   element on two sides at a right angle takes part of its colour (the element itself
- *   untouched, its outline whole);
+ *   element on two sides at a right angle takes part of its colour (the element's own
+ *   outline whole); inside an element (pixels whose 4 neighbours are of it) the steps
+ *   between its colours the same way, a little less;
  * - 2x / 3x / 4x: each layer scaled with EPX (Scale2x / Scale3x; 4x = 2x twice), a pixel's
  *   neighbours "the same" only when of the same element and colour (empty = empty): corners
  *   and diagonals of each element rounded inside its own outline, then composed pixel by
@@ -527,7 +528,30 @@ static void finish(void)
                     front[k] = true;
                 }
                 bool corner = (front[0] || front[1]) && (front[2] || front[3]);
-                if (!corner) continue;
+                if (!corner) {
+                    /* Inside an element (its 4 neighbours of it: the outline, at its edge, is
+                     * never touched): a step between two of its colours, the same way. */
+                    uint8_t e = eid[y][x];
+                    if (!e || x == 0 || y == 0 || x + 1 >= width || y + 1 >= lines) continue;
+                    bool inside = true;
+                    for (int k = 0; k < 4 && inside; k++) inside = eid[ny[k]][nx[k]] == e && rank[ny[k]][nx[k]] == rank[y][x];
+                    if (!inside) continue;
+                    uint32_t me = col[y][x];
+                    uint32_t c[4];
+                    for (int k = 0; k < 4; k++) c[k] = col[ny[k]][nx[k]];
+                    /* the colour on two perpendicular sides (left / right with up / down) */
+                    uint32_t d = 0;
+                    unsigned n = 0;
+                    for (int h = 0; h < 2 && !n; h++)
+                        for (int v = 2; v < 4 && !n; v++)
+                            if (c[h] == c[v] && c[h] != me) {
+                                d = c[h];
+                                n = 2 + (c[1 - h] == d) + (c[5 - v] == d);
+                            }
+                    if (!n || n == 4) continue;                  /* n 4: a lone pixel, kept */
+                    row[x] = blend(d, me, n >= 3 ? 128 : 89);
+                    continue;
+                }
                 unsigned n = 0, sum[3] = { 0, 0, 0 };
                 for (int k = 0; k < 4; k++)
                     if (front[k]) {
