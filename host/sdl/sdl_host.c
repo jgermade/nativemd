@@ -56,8 +56,9 @@
  * goes back to the main page; C shows the selected option alone in a bar at the bottom
  * (the picture uncovered, redrawn after each change: nmd_render_again), where Up / Down
  * step through the page's options (past its first or last: the page again) and C or B
- * return to the page. Keyboard: the arrows, A / Enter / Space (A), S / Backspace / Esc (B),
- * D (C), and Start (Enter held) closes it. It opens again as it was left. Buttons held when
+ * return to the page. Keyboard: the arrows, A / Enter / Space (A), S (B), D (C); Esc,
+ * Backspace and a controller's Back go back as B does, but never save (on the main page
+ * they continue), and Start (Enter held) closes it. It opens again as it was left. Buttons held when
  * it closes reach the game only once released. F5 / F9 save to / load from the current
  * slot while playing, with a message on the picture for 2 s. H shows or hides the game's
  * collision boxes (nmd_game.boxes; also Graphic options' "Collision boxes").
@@ -817,9 +818,14 @@ static void set_bar(nmd_sdl *s, bool on)
     s->redraw = true;
 }
 
-/* 'u' 'd' 'l' 'r', 'a' (A, Enter), 'b' (B, back), 'c' (C: the bar), 's' (Start: continue) */
+/* 'u' 'd' 'l' 'r', 'a' (A, Enter), 'b' (B, back), 'c' (C: the bar), 's' (Start: continue),
+ * 'e' (Esc, Backspace, a controller's Back: back only, never B's save on the slots) */
 static void menu_key(nmd_sdl *s, int key)
 {
+    if (key == 'e') {                                   /* the main page: continue; a page: as B */
+        if (s->menu_page == 0) { s->save_msg[0] = 0; menu_close(s); return; }
+        key = 'b';
+    }
     menu_item it[96];
     int n = menu_items(s, it);
     if (s->menu_sel >= n) s->menu_sel = n - 1;
@@ -1291,8 +1297,11 @@ static void handle_events(nmd_sdl *s)
                 case SDLK_RETURN: case SDLK_KP_ENTER: case SDLK_SPACE: case SDLK_a:
                     if (!e.key.repeat) menu_key(s, 'a');
                     break;
-                case SDLK_ESCAPE: case SDLK_BACKSPACE: case SDLK_s:
+                case SDLK_s:
                     if (!e.key.repeat) menu_key(s, 'b');
+                    break;
+                case SDLK_ESCAPE: case SDLK_BACKSPACE:     /* back, never a save */
+                    if (!e.key.repeat) menu_key(s, 'e');
                     break;
                 case SDLK_d: if (!e.key.repeat) menu_key(s, 'c'); break;
                 default: break;
@@ -1331,7 +1340,7 @@ static void handle_events(nmd_sdl *s)
             case SDL_CONTROLLER_BUTTON_B:          menu_key(s, 'b'); break;
             case SDL_CONTROLLER_BUTTON_X:          menu_key(s, 'c'); break;
             case SDL_CONTROLLER_BUTTON_START:      menu_key(s, 's'); break;
-            case SDL_CONTROLLER_BUTTON_BACK: case SDL_CONTROLLER_BUTTON_GUIDE: menu_key(s, 'b'); break;
+            case SDL_CONTROLLER_BUTTON_BACK: case SDL_CONTROLLER_BUTTON_GUIDE: menu_key(s, 'e'); break;
             default: break;
             }
             break;
