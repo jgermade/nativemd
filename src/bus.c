@@ -11,6 +11,8 @@ static nmd_missing_routine_handler missing_handler;
 
 void nmd_set_missing_routine_handler(nmd_missing_routine_handler h) { missing_handler = h; }
 
+bool nmd_has_missing_routine_handler(void) { return missing_handler != NULL; }
+
 bool nmd_run_missing_routine(uint32_t addr, bool is_interrupt)
 {
     return missing_handler && missing_handler(addr & 0xFFFFFF, is_interrupt);

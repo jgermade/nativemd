@@ -108,7 +108,10 @@ typedef struct nmd_option {
  */
 typedef struct nmd_resume {
     m68k_regs regs;      /* given: the registers at the frame's end; set: those entry starts with */
-    uint32_t  entry;     /* a routine of the game's table: goes on from the wait point */
+    uint32_t  entry;     /* where the game goes on from the wait point: a routine of the
+                            game's table, or (hosts with a missing-routine handler: hybrid,
+                            play) original code, run as the game's main routine (no return
+                            address pushed: it returns to what the stack holds) */
     uint32_t  then;      /* 0, or where the game goes on when entry returns */
     uint32_t  then_a7;   /* A7 for then (the other registers: as entry leaves them) */
 } nmd_resume;

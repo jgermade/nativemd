@@ -221,8 +221,13 @@ frame runs (before the first frame: the game starts there instead of at reset).
   the YM2612's envelopes and held keys (rebuilt from its registers): a note held across
   the save is cut, the next ones play. Pictures after a load are the run's own (Sonic 1:
   2000 frames identical, natively and hybrid; only the DAC's last value differs).
-- Hybrid play: the resume routine must be C, and the game's wait point too (no original
-  code suspended under it on the oracle CPU).
+- Hybrid play: the game's wait point must be C (no original code suspended under it on the
+  oracle CPU). The resume entry may be original code (2026-12-03, for Sonic 2, whose level
+  loop has no C yet): the missing-routine handler runs it as the game's main routine, with
+  no return address pushed, so when it returns it pops what the saved stack holds (the
+  caller's return, e.g. into the main game loop) and `then` goes on from there. The engine
+  marks that call (`nmd_take_main_start`) instead of the hybrid guessing "the first run of
+  the entry". Tests: hello_asm_savestate_* (the hello ROM with no C at all).
 - Desktop host: "Savestates" first in the menu, Save state / Load state on slot 1-5 (Left /
   Right; the value shows when the slot was saved, or "empty"), Enter acts; a load returns
   to the game; the outcome (or a refusal) is shown under the menu. F5 / F9 save to / load

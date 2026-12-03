@@ -380,7 +380,9 @@ bool nmd_savestate_save(const char *path, char *msg, size_t msg_size)
     nmd_resume r = { .regs = M68K };
     const char *why = g->resume(&r);
     if (why) return say(msg, msg_size, why);
-    if (!find_routine(r.entry)) return say(msg, msg_size, "the game's resume point has no C");
+    /* An entry without C: original code, run by the missing-routine handler (hybrid hosts). */
+    if (!find_routine(r.entry) && !nmd_has_missing_routine_handler())
+        return say(msg, msg_size, "the game's resume point has no C");
     nmd_state_image *st = malloc(sizeof *st);
     if (!st) return say(msg, msg_size, "out of memory");
     nmd_state_capture(st);
@@ -419,7 +421,10 @@ bool nmd_savestate_load(const char *path, char *msg, size_t msg_size)
     }
     if (be32(b + 8) != rom_hash()) { free(b); return say(msg, msg_size, "a savestate of another ROM"); }
     uint32_t entry = be32(b + 12), then = be32(b + 16), then_a7 = be32(b + 20);
-    if (!find_routine(entry)) { free(b); return say(msg, msg_size, "the savestate's resume point has no C"); }
+    if (!find_routine(entry) && !nmd_has_missing_routine_handler()) {
+        free(b);
+        return say(msg, msg_size, "the savestate's resume point has no C");
+    }
     nmd_state_image *st = malloc(sizeof *st);
     if (!st) { free(b); return say(msg, msg_size, "out of memory"); }
     bool ok = parse_state(b + 26 + nlen, len - 26 - nlen, st);

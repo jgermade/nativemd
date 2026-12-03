@@ -35,7 +35,6 @@ void m68k_set_rte_instr_callback(void (*callback)(void));
  * with a fixed range. min_sp records the lowest A7 seen, for comparisons of RAM.
  */
 static uint32_t stack_top;            /* initial SSP (exclusive upper bound) */
-static bool     reset_started;        /* the hybrid handler has run the reset routine */
 static bool     stack_fixed;
 static uint32_t stack_lo, stack_hi;
 static uint32_t min_sp;
@@ -432,7 +431,6 @@ void oracle_setup(void)
     uint32_t ssp = be32(rom);
     stack_top = ssp & 0xFFFFFF;
     stack_fixed = false;
-    reset_started = false;
     min_sp = stack_top;
     have_idle = idle_have_last = in_exception = clr_read_pending = false;
     have_line = line_armed = line_have_last = false;
@@ -762,12 +760,11 @@ bool oracle_call(uint32_t addr, bool irq, uint64_t max_cycles)
 static bool hybrid_handler(uint32_t addr, bool is_interrupt)
 {
     if (nmd_trace_enabled()) nmd_trace_comment("c->asm %06X", addr);
-    /* The game's main routine (reset, or nmd_set_entry's) never returns: no sentinel, A7
-     * as given (at the initial SSP for reset, as on hardware; a sentinel would shift the
-     * stack filter by 4 bytes against the C's). */
-    bool reset = !is_interrupt && irq_depth == 0 && !reset_started &&
-                 (addr & 0xFFFFFF) == nmd_entry_pc();
-    if (reset) reset_started = true;
+    /* The game's main routine (reset, nmd_set_entry's, or a savestate's entry or
+     * continuation without C: the engine says so) never returns, or returns to what the
+     * stack already holds: no sentinel, A7 as given (at the initial SSP for reset, as on
+     * hardware; a sentinel would shift the stack filter by 4 bytes against the C's). */
+    bool reset = nmd_take_main_start() && !is_interrupt && irq_depth == 0;
     return run_routine(addr, is_interrupt, hybrid_max_cycles, true, !reset);
 }
 

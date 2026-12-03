@@ -129,6 +129,10 @@ bool machine_resume_pending(void);
 
 /* Ask the missing-routine handler (nativemd.h); false if none ran it. */
 bool nmd_run_missing_routine(uint32_t addr, bool is_interrupt);
+bool nmd_has_missing_routine_handler(void);
+/* machine.c: true once when the call being handled starts the game's main routine (the
+ * reset, an entry, a savestate's entry or continuation without C); clears it. */
+bool nmd_take_main_start(void);
 
 /* trace.c: reads made while polling a wait condition are collapsed. */
 void nmd_trace_poll_begin(void);
