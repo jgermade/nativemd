@@ -41,7 +41,7 @@
  * The menu, made to be used with a 3-button Mega Drive pad (A, B, C, Start): holding Start
  * (or Enter) half a second opens it (a shorter press reaches the game as Start when it is
  * let go), or, with Graphic options' "Menu button" set to "START", a press of Start opens it
- * (the main page then has "Press START in the game"); Esc and a controller's Back open it
+ * (C on the main page closes it with a START for the game); Esc and a controller's Back open it
  * at once. Not while the game says no (nmd_game.menu_allowed: Sonic 1's SEGA logo, title
  * screen and demos): Start is then the game's. The game holds while it is open,
  * the picture dimmed behind it. The main page: Continue; the savestate slots, five boxes in
@@ -131,7 +131,7 @@ struct nmd_sdl {
     int                 menu_page;           /* 0 the main page, 1 graphic options, 2 mods */
     int                 menu_main_sel;       /* the main page's item, kept while in a page */
     uint64_t            start_t0;            /* Start / Enter held since (0: not held; ~0: it opened the menu) */
-    int                 start_pulse;         /* frames left of a Start for the game (a tap, the menu's item) */
+    int                 start_pulse;         /* frames left of a Start for the game (a tap, the menu's C) */
     bool                menu_start_tap;      /* the menu opens on Start itself (else Start held) */
     bool                start_was_down;      /* (menu_start_tap) Start down at the last poll */
     bool                redraw;              /* an option changed: the picture drawn again */
@@ -400,7 +400,7 @@ static void open_first_pad(nmd_sdl *s)
 
 /* ---- The menu ------------------------------------------------------------------------ */
 enum { M_CONTINUE, M_SCALE, M_FULLSCREEN, M_VSYNC, M_DELAY, M_EARLY, M_STATS, M_OPTION, M_QUIT, M_HEADER,
-       M_SLOTS, M_SMOOTH, M_GRAPHICS, M_MODS, M_MENUKEY, M_GAMESTART, M_BOXES };
+       M_SLOTS, M_SMOOTH, M_GRAPHICS, M_MODS, M_MENUKEY, M_BOXES };
 #define SAVE_SLOTS 4
 typedef struct { int kind, option; const char *text; } menu_item;
 
@@ -415,7 +415,6 @@ static int menu_items(const nmd_sdl *s, menu_item *it)
     int n = 0;
     if (s->menu_page == 0) {
         it[n++] = (menu_item){ M_CONTINUE, -1, NULL };
-        if (s->menu_start_tap) it[n++] = (menu_item){ M_GAMESTART, -1, NULL };   /* Start opens the menu */
         if (s->save_base[0]) it[n++] = (menu_item){ M_SLOTS, -1, NULL };
         it[n++] = (menu_item){ M_GRAPHICS, -1, NULL };
         it[n++] = (menu_item){ M_MODS, -1, NULL };
@@ -638,7 +637,6 @@ static int menu_text(const nmd_sdl *s, menu_item m, const char **label, char *va
     case M_GRAPHICS:   *label = "Graphic options"; value[0] = 0; return 0;
     case M_MODS:       *label = "Mods"; value[0] = 0; return 0;
     case M_SLOTS:      *label = "Savestates"; value[0] = 0; return 0;
-    case M_GAMESTART:  *label = "Press START in the game"; value[0] = 0; return 0;
     case M_MENUKEY:    *label = "Menu button"; snprintf(value, vsize, "%s", s->menu_start_tap ? "START" : "hold START"); return 2;
     case M_SCALE:      *label = "Window size";
         if (s->fullscreen) snprintf(value, vsize, "fullscreen");
@@ -695,7 +693,6 @@ static void menu_change(nmd_sdl *s, menu_item m, int dir)
     case M_STATS:      s->hud_mode = ((s->hud_mode + dir) % 3 + 3) % 3; break;
     case M_SMOOTH:     nmd_set_smoothing(((nmd_get_smoothing() + dir) % 9 + 9) % 9); break;
     case M_GRAPHICS: case M_MODS: case M_SLOTS: return;
-    case M_GAMESTART: s->start_pulse = 4; s->menu_open = false; return;   /* Start for 4 frames */
     case M_MENUKEY:  s->menu_start_tap = !s->menu_start_tap; return;
     default: {
         const nmd_option *o = &s->options[m.option];
@@ -906,6 +903,10 @@ static void menu_key(nmd_sdl *s, int key)
             if (m.kind == M_SLOTS) s->confirm = 's';    /* B: save to the slot, once confirmed */
             else menu_close(s);
             break;
+        case 'c':                                       /* C: back to the game with a START */
+            s->start_pulse = 4;                         /* (4 frames, once the pad is let go) */
+            menu_close(s);
+            break;
         default: break;
         }
         goto done;
@@ -962,18 +963,49 @@ static void draw_toast(nmd_sdl *s)
 /* The keys of the page open, at the bottom. */
 static const char *menu_hints(const nmd_sdl *s, menu_item m)
 {
-    if (s->confirm) return "A yes    B no";
+    /* the buttons between '*' (drawn in yellow: hints_mid) */
+    if (s->confirm) return "*A* yes    *B* no";
     if (s->menu_page && s->menu_bar)
-        return s->bar_live ? "START pause" : "Up / Down option    Left / Right change    START play    C / B back";
-    if (s->menu_page) return "A / Right change    B back    C bar";
-    if (m.kind == M_SLOTS) return "Left / Right slot    A load    B save";
-    return "A choose    B continue";
+        return s->bar_live ? "*START* pause" : "*Up / Down* option    *Left / Right* change    *START* play    *C / B* back";
+    if (s->menu_page) return "*A / Right* change    *B* back    *C* bar";
+    if (m.kind == M_SLOTS) return "*Left / Right* slot    *A* load    *B* save    *C* send START";
+    return "*A* choose    *B* continue    *C* send START";
 }
 
 /* Text centred on x. */
 static void text_mid(SDL_Renderer *r, hud_font *f, float x, float y, const char *t)
 {
     hud_text_draw(r, f, x - hud_text_width(f, t) / 2, y, t);
+}
+
+/* The keys line centred on x: its parts between '*' (the buttons) yellow, the rest grey,
+ * at alpha a. */
+static void hints_mid(SDL_Renderer *r, hud_font *f, float x, float y, const char *t, Uint8 a)
+{
+    char part[16][64];
+    bool key[16];
+    int n = 0;
+    float w = 0;
+    for (const char *p = t; *p && n < 16;) {
+        bool k = *p == '*';
+        if (k) p++;
+        size_t len = 0;
+        while (p[len] && p[len] != '*' && len < 63) len++;
+        memcpy(part[n], p, len);
+        part[n][len] = 0;
+        key[n] = k;
+        w += hud_text_width(f, part[n]);
+        n++;
+        p += len;
+        if (k && *p == '*') p++;                        /* a button's end */
+    }
+    float px = x - w / 2;
+    for (int i = 0; i < n; i++) {
+        if (key[i]) SDL_SetRenderDrawColor(r, 255, 230, 90, a);
+        else SDL_SetRenderDrawColor(r, 150, 160, 185, a);
+        hud_text_draw(r, f, px, y, part[i]);
+        px += hud_text_width(f, part[i]);
+    }
 }
 
 /* A slot's caption fitting w: the place, cut with "..." if it is too long. */
@@ -1315,8 +1347,7 @@ static void draw_menu(nmd_sdl *s)
             note = ask;
         }
         float by = (float)oh - pad - sl * 1.2f;
-        SETC(150, 160, 185, 255);
-        text_mid(r, s->font_small, (float)ow / 2, by, menu_hints(s, it[s->menu_sel]));
+        hints_mid(r, s->font_small, (float)ow / 2, by, menu_hints(s, it[s->menu_sel]), (Uint8)(255 * an * fa));
         if (note) {
             if (note == s->save_msg || s->confirm) SETC(255, 230, 90, 255);
             else SETC(200, 205, 220, 255);
@@ -1885,7 +1916,7 @@ static uint16_t poll_pad(void *user, int port, uint64_t frame)
     }
     /* Start (Enter) and the menu. "hold START": held half a second it opens the menu (the
      * game never sees it); let go sooner, the game gets Start for 4 frames from then.
-     * "START": a press opens the menu (its "Press START in the game" gives the game one). */
+     * "START": a press opens the menu (C on its main page gives the game one). */
     uint64_t now = SDL_GetPerformanceCounter(), half = SDL_GetPerformanceFrequency() / 2;
     if (s->bar_live) {                                  /* the bar with the game running: START is */
         s->start_was_down = start;                      /* the bar's (the events), never the game's */
@@ -1908,11 +1939,11 @@ static uint16_t poll_pad(void *user, int port, uint64_t frame)
         if (s->start_t0 && s->start_t0 != ~0ull && !s->suppress_pad) s->start_pulse = 4;   /* a tap */
         s->start_t0 = 0;
     }
-    if (s->start_pulse > 0) { b |= NMD_PAD_START; s->start_pulse--; }
     if (s->suppress_pad) {                              /* after the menu: until all released */
-        if (b || start) return 0;
+        if (b || start) return 0;                       /* (a pulse waits: it is not held) */
         s->suppress_pad = false;
     }
+    if (s->start_pulse > 0) { b |= NMD_PAD_START; s->start_pulse--; }
     return b;
 }
 
