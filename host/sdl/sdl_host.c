@@ -740,6 +740,7 @@ static void menu_close(nmd_sdl *s)
     s->bar_live = false;
     s->confirm = 0;
     nmd_set_overlay_hidden(false);
+    nmd_set_status_hidden(false);
 }
 
 /* The game's status (nmd_game.status_image) as it draws it now, into status_tex. */
@@ -774,6 +775,7 @@ static void menu_open(nmd_sdl *s)
     s->slots_read = false;
     s->menu_t0 = s->open_t0 = SDL_GetPerformanceCounter();
     nmd_set_overlay_hidden(true);                       /* the picture behind without the game's HUD */
+    nmd_set_status_hidden(false);
     s->redraw = true;
     if (s->place_tex) { SDL_DestroyTexture(s->place_tex); s->place_tex = NULL; }
     static uint32_t img[320 * 160];
@@ -832,7 +834,8 @@ static void set_bar(nmd_sdl *s, bool on)
     s->menu_bar = on;
     s->bar_live = false;
     s->bar_t0 = SDL_GetPerformanceCounter();
-    nmd_set_overlay_hidden(!on);
+    nmd_set_overlay_hidden(!on);                        /* the HUD shown, but for the status: */
+    nmd_set_status_hidden(on);                          /* the menu's own is at the top right */
     s->redraw = true;
 }
 
@@ -1149,12 +1152,16 @@ static void draw_menu(nmd_sdl *s)
          * window's width and down to its bottom, under the note and the keys. What is outside
          * the lines is cut. Out of the bar, the same backwards.
          */
-        float note_y = (float)oh - pad - sl * 1.2f - lh * 1.1f;
+        /* the keys and the note at the bottom; in the bar closer together and lower (a low bar) */
+        float by0 = (float)oh - pad - sl * 1.2f, by1 = (float)oh - pad * 0.5f - sl * 1.1f;
+        float by = by0 + (by1 - by0) * pb;
+        float note0 = by0 - lh * 1.1f, note1 = by1 - lh * 0.75f;
+        float note_y = note0 + (note1 - note0) * pb;
         if (s->menu_page) {
             float ks = floorf((float)oh / 224.0f + 0.5f);
             if (ks < 1) ks = 1;
             float ytitle = pad + (s->status_tex ? (float)s->status_h * ks : lh) + pad * 1.2f;
-            float top0 = ytitle + lh * 0.95f, bot0 = note_y - lh * 0.45f;
+            float top0 = ytitle + lh * 0.95f, bot0 = note0 - lh * 0.45f;
             float vtop = top0 + lh * 0.4f, vbot = bot0 - lh * 0.15f, vh = vbot - vtop;
             float pos[96], acc = 0;
             for (int i = 0; i < n && i < 96; i++) { pos[i] = acc; acc += it[i].kind == M_HEADER ? lh * 1.2f : lh; }
@@ -1167,9 +1174,9 @@ static void draw_menu(nmd_sdl *s)
             s->scroll_target = tgt;
             s->scroll_cur += (tgt - s->scroll_cur) * 0.3f;   /* eased toward it, frame by frame */
             if (fabsf(tgt - s->scroll_cur) < 0.5f) s->scroll_cur = tgt;
-            float ybar = note_y - lh * 1.5f;
+            float ybar = note1 - lh * 0.85f;            /* the selected row's place in the bar */
             float shift = (ybar - (vtop + pos[sel] - s->scroll_cur)) * pb;
-            float ltop = top0 + (ybar - lh * 0.3f - top0) * pb, lbot = bot0 + (ybar + lh * 0.95f - bot0) * pb;
+            float ltop = top0 + (ybar - lh * 0.2f - top0) * pb, lbot = bot0 + (ybar + lh * 0.75f - bot0) * pb;
             ANIM(0.08);
             fa = 1 - pb;
             SETC(255, 230, 90, 255);
@@ -1346,7 +1353,6 @@ static void draw_menu(nmd_sdl *s)
             else snprintf(ask, sizeof ask, "Save to slot %d?", s->save_slot);
             note = ask;
         }
-        float by = (float)oh - pad - sl * 1.2f;
         hints_mid(r, s->font_small, (float)ow / 2, by, menu_hints(s, it[s->menu_sel]), (Uint8)(255 * an * fa));
         if (note) {
             if (note == s->save_msg || s->confirm) SETC(255, 230, 90, 255);
@@ -1749,7 +1755,10 @@ static void pace(nmd_sdl *s, const uint32_t *argb, int width, int height)
         }
         draw(s, argb, width, height);
     }
-    if (!s->menu_open) nmd_set_overlay_hidden(false);   /* the menu closed: the HUD drawn again */
+    if (!s->menu_open) {                                /* the menu closed: the HUD drawn again */
+        nmd_set_overlay_hidden(false);
+        nmd_set_status_hidden(false);
+    }
     s->redraw = false;
     const uint8_t *keys = SDL_GetKeyboardState(NULL);
     uint64_t freq = SDL_GetPerformanceFrequency(), now = SDL_GetPerformanceCounter();

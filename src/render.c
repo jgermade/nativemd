@@ -236,6 +236,20 @@ static bool ov_tile(unsigned tile)
     for (int i = 0; i < ov_ranges; i++) if (tile >= ov_range[i][0] && tile <= ov_range[i][1]) return true;
     return false;
 }
+static uint16_t st_range[8][2];                         /* nmd_set_status_tiles */
+static int st_ranges;
+static bool st_hidden;
+void nmd_set_status_tiles(const uint16_t (*ranges)[2], int n)
+{
+    st_ranges = n < 0 ? 0 : n > 8 ? 8 : n;
+    for (int i = 0; i < st_ranges; i++) { st_range[i][0] = ranges[i][0]; st_range[i][1] = ranges[i][1]; }
+}
+void nmd_set_status_hidden(bool hidden) { st_hidden = hidden; }
+static bool st_tile(unsigned tile)
+{
+    for (int i = 0; i < st_ranges; i++) if (tile >= st_range[i][0] && tile <= st_range[i][1]) return true;
+    return false;
+}
 
 static void draw_sprites(unsigned line, px *out, px *under, unsigned width)
 {
@@ -318,6 +332,7 @@ static void draw_sprites(unsigned line, px *out, px *under, unsigned width)
                 unsigned tile = il ? (name & 0x3FF) + (col >> 3) * vcells + (row >> 4)
                                    : (name & 0x7FF) + (col >> 3) * vcells + (row >> 3);
                 if (ov_hidden && ov_ranges && ov_tile(tile)) continue;   /* the HUD left out (the menu) */
+                if (st_hidden && st_ranges && st_tile(tile)) continue;   /* the status left out (the bar) */
                 uint8_t p = il ? pattern_pixel_im2(tile, row & 15, col & 7) : pattern_pixel(tile, row & 7, col & 7);
                 const pack_entry *pe = pack ? pack_lookup(tile, (name >> 13) & 3, (name >> 11) & 3) : NULL;
                 if (pe) {
