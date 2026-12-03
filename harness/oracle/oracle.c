@@ -317,6 +317,7 @@ static int on_int_ack(int level)
         if (irq_depth == 0) idle_polled = false;
     }
     if (level == 4) hint_pending = false;
+    vdp_set_in_hint(level == 4);   /* HBlank reads 1 inside an HINT handler (contract) */
     update_irq();
     in_exception = true; /* drop the vector fetch; stack pushes are dropped by range */
     if (irq_depth < 16) irq_levels[irq_depth] = (unsigned)level;
@@ -330,6 +331,7 @@ static void on_rte(void)
     if (!frames_mode || irq_depth <= 0) return;
     irq_depth--;
     unsigned level = irq_depth < 16 ? irq_levels[irq_depth] : 0;
+    vdp_set_in_hint(irq_depth > 0 && irq_depth <= 16 && irq_levels[irq_depth - 1] == 4);
     if (nmd_trace_enabled()) nmd_trace_comment("rte %u", level);
     if (level == 6 && vint_target && vint_count >= vint_target) {
         pending_action = ACT_RETURNED;
@@ -664,7 +666,10 @@ static bool run_routine(uint32_t addr, bool irq, uint64_t max_cycles, bool diver
     m68k_get_context(outer);
     bool outer_divert = divert_to_c;
     action outer_action = pending_action;
-    if (irq) { if (irq_depth < 16) irq_levels[irq_depth] = 0; irq_depth++; }
+    bool outer_hint = vdp_in_hint();
+    bool hint = irq && oracle_is_hint_handler(addr);
+    if (irq) { if (irq_depth < 16) irq_levels[irq_depth] = hint ? 4 : 0; irq_depth++; }
+    if (hint) vdp_set_in_hint(true);
 
     regs_from_engine();
     uint32_t sp = (uint32_t)m68k_get_reg(NULL, M68K_REG_A7);
@@ -734,12 +739,20 @@ static bool run_routine(uint32_t addr, bool irq, uint64_t max_cycles, bool diver
     if (irq && divert && handler_cycles * 7u >= sound_frame_clocks()) nmd_stall(handler_cycles);
 
     if (irq) irq_depth--;
+    vdp_set_in_hint(outer_hint);
     divert_to_c = outer_divert;
     pending_action = outer_action;
     m68k_set_context(outer);
     free(outer);
     return ok;
 }
+
+bool oracle_is_hint_handler(uint32_t addr)
+{
+    return ((addr ^ rd32_raw(HW_VEC_HINT)) & 0xFFFFFF) == 0;
+}
+
+void oracle_set_hblank(bool on) { vdp_set_in_hint(on); }
 
 bool oracle_call(uint32_t addr, bool irq, uint64_t max_cycles)
 {
