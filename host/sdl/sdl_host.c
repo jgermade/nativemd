@@ -164,6 +164,8 @@ struct nmd_sdl {
     bool              (*menu_allowed)(void);   /* the game lets the menu open now (NULL: always) */
     int               (*boxes)(nmd_box *out, int max);   /* the game's collision boxes (NULL: none) */
     bool                show_boxes;          /* the collision boxes drawn on the picture (H) */
+    int                 confirm;             /* a slot's load ('l') or save ('s') waiting for A; 0 none */
+    bool                bar_live;            /* the bar shown while the game runs (START in the bar) */
     SDL_Texture        *status_tex;          /* the game's status as it draws it, read when the menu opens */
     int                 status_w, status_h;
     SDL_Texture        *live_icon;
@@ -735,7 +737,32 @@ static int menu_next(const menu_item *it, int n, int i, int step)
 
 static bool menu_allowed(const nmd_sdl *s) { return !s->menu_allowed || s->menu_allowed(); }
 
-static void menu_close(nmd_sdl *s) { s->menu_open = false; nmd_set_overlay_hidden(false); }
+static void menu_close(nmd_sdl *s)
+{
+    s->menu_open = false;
+    s->bar_live = false;
+    s->confirm = 0;
+    nmd_set_overlay_hidden(false);
+}
+
+/* The game's status (nmd_game.status_image) as it draws it now, into status_tex. */
+static void read_status(nmd_sdl *s)
+{
+    static uint32_t img[320 * 160];
+    int w, h;
+    if (s->status_image && s->status_image(img, 320, 160, &w, &h)) {
+        if (s->status_tex && (w != s->status_w || h != s->status_h)) { SDL_DestroyTexture(s->status_tex); s->status_tex = NULL; }
+        if (!s->status_tex) {
+            s->status_tex = SDL_CreateTexture(s->renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, w, h);
+            if (s->status_tex) SDL_SetTextureBlendMode(s->status_tex, SDL_BLENDMODE_BLEND);
+        }
+        if (s->status_tex) {
+            SDL_UpdateTexture(s->status_tex, NULL, img, w * 4);
+            s->status_w = w;
+            s->status_h = h;
+        }
+    } else if (s->status_tex) { SDL_DestroyTexture(s->status_tex); s->status_tex = NULL; }
+}
 
 /* The menu opens on its main page, Continue selected; the slots read again. */
 static void menu_open(nmd_sdl *s)
@@ -744,6 +771,8 @@ static void menu_open(nmd_sdl *s)
     s->menu_page = 0;
     s->menu_sel = 0;
     s->menu_bar = false;
+    s->bar_live = false;
+    s->confirm = 0;
     s->bar_t0 = 0;
     s->slots_read = false;
     s->menu_t0 = s->open_t0 = SDL_GetPerformanceCounter();
@@ -752,16 +781,7 @@ static void menu_open(nmd_sdl *s)
     if (s->place_tex) { SDL_DestroyTexture(s->place_tex); s->place_tex = NULL; }
     static uint32_t img[320 * 160];
     int w, h;
-    if (s->status_tex) { SDL_DestroyTexture(s->status_tex); s->status_tex = NULL; }
-    if (s->status_image && s->status_image(img, 320, 160, &w, &h)) {   /* the game's status */
-        s->status_tex = SDL_CreateTexture(s->renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, w, h);
-        if (s->status_tex) {
-            SDL_UpdateTexture(s->status_tex, NULL, img, w * 4);
-            SDL_SetTextureBlendMode(s->status_tex, SDL_BLENDMODE_BLEND);
-            s->status_w = w;
-            s->status_h = h;
-        }
-    }
+    read_status(s);
     int ty = 0, th = 0;
     if (s->place_image && s->place_image(img, 320, 160, &w, &h, &ty, &th)) {   /* the game's own title */
         s->place_text_y = ty;
@@ -813,6 +833,7 @@ static void set_bar(nmd_sdl *s, bool on)
 {
     if (s->menu_bar == on) return;
     s->menu_bar = on;
+    s->bar_live = false;
     s->bar_t0 = SDL_GetPerformanceCounter();
     nmd_set_overlay_hidden(!on);
     s->redraw = true;
@@ -822,6 +843,21 @@ static void set_bar(nmd_sdl *s, bool on)
  * 'e' (Esc, Backspace, a controller's Back: back only, never B's save on the slots) */
 static void menu_key(nmd_sdl *s, int key)
 {
+    if (s->confirm) {                                   /* a slot's load or save: A does it, */
+        int what = s->confirm;                          /* any other key leaves it */
+        s->confirm = 0;
+        s->save_msg[0] = 0;
+        if (key == 'a') {
+            if (what == 'l') { if (savestate(s, true)) menu_close(s); }   /* loaded: back to the game */
+            else savestate(s, false);
+        }
+        return;
+    }
+    if (s->menu_page && s->menu_bar && key == 's') {    /* the bar: START runs or holds the game */
+        s->bar_live = !s->bar_live;
+        if (s->bar_live) s->suppress_pad = true;        /* the keys held now wait for a release */
+        return;
+    }
     if (key == 'e') {                                   /* the main page: continue; a page: as B */
         if (s->menu_page == 0) { s->save_msg[0] = 0; menu_close(s); return; }
         key = 'b';
@@ -848,7 +884,10 @@ static void menu_key(nmd_sdl *s, int key)
             }
             break;
         case 'a':
-            if (m.kind == M_SLOTS) { if (savestate(s, true)) menu_close(s); }   /* load: back to the game */
+            if (m.kind == M_SLOTS) {                    /* load, once confirmed (an empty slot: says so) */
+                if (s->slot_used[s->save_slot]) s->confirm = 'l';
+                else savestate(s, true);
+            }
             else if (m.kind == M_GRAPHICS || m.kind == M_MODS) {
                 s->menu_main_sel = s->menu_sel;
                 s->menu_page = m.kind == M_GRAPHICS ? 1 : 2;
@@ -864,7 +903,7 @@ static void menu_key(nmd_sdl *s, int key)
             } else menu_change(s, m, +1);               /* Continue, Quit */
             break;
         case 'b':
-            if (m.kind == M_SLOTS) savestate(s, false); /* B: save to the slot */
+            if (m.kind == M_SLOTS) s->confirm = 's';    /* B: save to the slot, once confirmed */
             else menu_close(s);
             break;
         default: break;
@@ -923,6 +962,9 @@ static void draw_toast(nmd_sdl *s)
 /* The keys of the page open, at the bottom. */
 static const char *menu_hints(const nmd_sdl *s, menu_item m)
 {
+    if (s->confirm) return "A yes    B no";
+    if (s->menu_page && s->menu_bar)
+        return s->bar_live ? "START pause" : "Up / Down option    Left / Right change    START play    C / B back";
     if (s->menu_page) return "A / Right change    B back    C bar";
     if (m.kind == M_SLOTS) return "Left / Right slot    A load    B save";
     return "A choose    B continue";
@@ -1142,7 +1184,8 @@ static void draw_menu(nmd_sdl *s)
                 text_mid(r, s->font, vx + vw / 2, yy, value);
                 if (isel) {                             /* yellow arrows pointing outwards */
                     float w = hud_text_width(s->font, value), mx = vx + vw / 2;
-                    SETC(255, 230, 90, 255);
+                    if (s->bar_live) SETC(245, 245, 250, 255);   /* white: the game runs, they do nothing */
+                    else SETC(255, 230, 90, 255);
                     hud_text_draw(r, s->font, mx - w / 2 - arrow, yy, "<");
                     hud_text_draw(r, s->font, mx + w / 2 + pad * 0.6f, yy, ">");
                 }
@@ -1264,11 +1307,18 @@ static void draw_menu(nmd_sdl *s)
         /* the note (or a save / load's outcome) and the keys, at the bottom */
         const char *note = it[s->menu_sel].kind == M_OPTION ? s->options[it[s->menu_sel].option].note : NULL;
         if (s->save_msg[0]) note = s->save_msg;
+        static char ask[96];
+        if (s->confirm) {
+            if (s->confirm == 'l') snprintf(ask, sizeof ask, "Load slot %d? The game now is lost", s->save_slot);
+            else if (s->slot_used[s->save_slot]) snprintf(ask, sizeof ask, "Save to slot %d? Its save is replaced", s->save_slot);
+            else snprintf(ask, sizeof ask, "Save to slot %d?", s->save_slot);
+            note = ask;
+        }
         float by = (float)oh - pad - sl * 1.2f;
         SETC(150, 160, 185, 255);
         text_mid(r, s->font_small, (float)ow / 2, by, menu_hints(s, it[s->menu_sel]));
         if (note) {
-            if (note == s->save_msg) SETC(255, 230, 90, 255);
+            if (note == s->save_msg || s->confirm) SETC(255, 230, 90, 255);
             else SETC(200, 205, 220, 255);
             text_mid(r, s->font, (float)ow / 2, note_y, note);
         }
@@ -1288,6 +1338,18 @@ static void handle_events(nmd_sdl *s)
         switch (e.type) {
         case SDL_QUIT: s->quit = true; break;
         case SDL_KEYDOWN:
+            if (s->menu_open && s->bar_live) {          /* the bar with the game running: the game has */
+                SDL_Keycode k = e.key.keysym.sym;       /* the keys but Enter (START) and Esc: pause */
+                if (!e.key.repeat && (k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_ESCAPE) &&
+                    !(e.key.keysym.mod & (KMOD_ALT | KMOD_GUI)))
+                    menu_key(s, 's');
+                break;
+            }
+            if (s->menu_open && s->menu_page && s->menu_bar && !e.key.repeat &&   /* the bar: Enter is START */
+                (e.key.keysym.sym == SDLK_RETURN || e.key.keysym.sym == SDLK_KP_ENTER)) {
+                menu_key(s, 's');
+                break;
+            }
             if (s->menu_open) {                         /* the menu has the keys (repeat too) */
                 switch (e.key.keysym.sym) {
                 case SDLK_UP:    menu_key(s, 'u'); break;
@@ -1329,6 +1391,12 @@ static void handle_events(nmd_sdl *s)
                 if ((e.cbutton.button == SDL_CONTROLLER_BUTTON_BACK || e.cbutton.button == SDL_CONTROLLER_BUTTON_GUIDE) &&
                     menu_allowed(s))
                     menu_open(s);
+                break;
+            }
+            if (s->bar_live) {                          /* the game has the pad but START (pause) */
+                if (e.cbutton.button == SDL_CONTROLLER_BUTTON_START || e.cbutton.button == SDL_CONTROLLER_BUTTON_BACK ||
+                    e.cbutton.button == SDL_CONTROLLER_BUTTON_GUIDE)
+                    menu_key(s, 's');
                 break;
             }
             switch (e.cbutton.button) {                 /* as the game's pad: A, B, X = C */
@@ -1489,7 +1557,7 @@ static void draw(nmd_sdl *s, const uint32_t *argb, int width, int height)
     int lw = w1 > 320 ? w1 : 320;
     SDL_Rect src = { 0, 0, width, height }, dst = { 0, 0, lw, h1 };
     SDL_RenderCopy(s->renderer, s->texture, &src, &dst);
-    if (s->show_boxes && s->boxes && !s->menu_open) draw_boxes(s, w1, h1);
+    if (s->show_boxes && s->boxes && (!s->menu_open || s->bar_live)) draw_boxes(s, w1, h1);
     float pb = s->menu_open && s->menu_page ? bar_progress(s) : 0;
     if (s->menu_open && pb < 1) {                       /* behind the menu: the picture blurred, */
         float fade = ease(open_age(s), 0, 0.18) * (1 - pb);   /* fading in (out into the bar) */
@@ -1636,7 +1704,11 @@ static void pace(nmd_sdl *s, const uint32_t *argb, int width, int height)
     }
     draw(s, argb, width, height);
     handle_events(s);
-    while ((s->paused || s->menu_open) && !s->quit) {   /* P or the menu: hold the game here */
+    if (s->bar_live) {                                  /* the bar while the game runs: */
+        if (!menu_allowed(s)) menu_close(s);            /* a screen without the menu: gone */
+        else read_status(s);                            /* the status as it is now */
+    }
+    while ((s->paused || (s->menu_open && !s->bar_live)) && !s->quit) {   /* P or the menu: hold the game */
         SDL_Delay(16);
         handle_events(s);
         if (s->redraw) {                                /* an option changed: its effect shown */
@@ -1646,7 +1718,7 @@ static void pace(nmd_sdl *s, const uint32_t *argb, int width, int height)
         }
         draw(s, argb, width, height);
     }
-    nmd_set_overlay_hidden(false);                      /* the menu closed: the HUD drawn again */
+    if (!s->menu_open) nmd_set_overlay_hidden(false);   /* the menu closed: the HUD drawn again */
     s->redraw = false;
     const uint8_t *keys = SDL_GetKeyboardState(NULL);
     uint64_t freq = SDL_GetPerformanceFrequency(), now = SDL_GetPerformanceCounter();
@@ -1778,7 +1850,7 @@ static uint16_t poll_pad(void *user, int port, uint64_t frame)
 {
     (void)frame;
     nmd_sdl *s = user;
-    if (port != 0 || s->menu_open) return 0;
+    if (port != 0 || (s->menu_open && !s->bar_live)) return 0;
     const uint8_t *k = SDL_GetKeyboardState(NULL);
     uint16_t b = 0;
     if (k[SDL_SCANCODE_UP])    b |= NMD_PAD_UP;
@@ -1815,7 +1887,10 @@ static uint16_t poll_pad(void *user, int port, uint64_t frame)
      * game never sees it); let go sooner, the game gets Start for 4 frames from then.
      * "START": a press opens the menu (its "Press START in the game" gives the game one). */
     uint64_t now = SDL_GetPerformanceCounter(), half = SDL_GetPerformanceFrequency() / 2;
-    if (!menu_allowed(s)) {                             /* no menu now (the game's logo, title): */
+    if (s->bar_live) {                                  /* the bar with the game running: START is */
+        s->start_was_down = start;                      /* the bar's (the events), never the game's */
+        s->start_t0 = start ? ~0ull : 0;
+    } else if (!menu_allowed(s)) {                             /* no menu now (the game's logo, title): */
         if (start) b |= NMD_PAD_START;                  /* Start is the game's, as it is held */
         s->start_was_down = start;                      /* held on into a screen with the menu: */
         s->start_t0 = start ? ~0ull : 0;                /* neither opens it nor taps */
