@@ -1155,7 +1155,7 @@ static void draw_menu(nmd_sdl *s)
         /* the keys and the note at the bottom; in the bar closer together and lower (a low bar) */
         float by0 = (float)oh - pad - sl * 1.2f, by1 = (float)oh - pad * 0.5f - sl * 1.1f;
         float by = by0 + (by1 - by0) * pb;
-        float note0 = by0 - lh * 1.1f, note1 = by1 - lh * 0.75f;
+        float note0 = by0 - lh * 1.1f, note1 = (float)oh - pad * 0.6f - lh * 0.7f;   /* the bar: no keys below */
         float note_y = note0 + (note1 - note0) * pb;
         if (s->menu_page) {
             float ks = floorf((float)oh / 224.0f + 0.5f);
@@ -1353,11 +1353,16 @@ static void draw_menu(nmd_sdl *s)
             else snprintf(ask, sizeof ask, "Save to slot %d?", s->save_slot);
             note = ask;
         }
-        hints_mid(r, s->font_small, (float)ow / 2, by, menu_hints(s, it[s->menu_sel]), (Uint8)(255 * an * fa));
+        if (pb < 1)                                     /* the keys: not in the bar (fading out into it) */
+            hints_mid(r, s->font_small, (float)ow / 2, by, menu_hints(s, it[s->menu_sel]), (Uint8)(255 * an * fa * (1 - pb)));
         if (note) {
-            if (note == s->save_msg || s->confirm) SETC(255, 230, 90, 255);
-            else SETC(200, 205, 220, 255);
-            text_mid(r, s->font, (float)ow / 2, note_y, note);
+            if (note == s->save_msg || s->confirm) {   /* an outcome or a question: yellow */
+                SETC(255, 230, 90, 255);
+                text_mid(r, s->font, (float)ow / 2, note_y, note);
+            } else {                                    /* an option's description: soft blue, italic */
+                SETC(150, 195, 240, 255);
+                hud_text_draw_slant(r, s->font, (float)ow / 2 - hud_text_width(s->font, note) / 2, note_y, note, 0.2f);
+            }
         }
     }
 #undef SETC
