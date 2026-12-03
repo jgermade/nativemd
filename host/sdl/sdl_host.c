@@ -966,9 +966,9 @@ static const char *menu_hints(const nmd_sdl *s, menu_item m)
     /* the buttons between '*' (drawn in yellow: hints_mid) */
     if (s->confirm) return "*A* yes    *B* no";
     if (s->menu_page && s->menu_bar)
-        return s->bar_live ? "*START* pause" : "*Up / Down* option    *Left / Right* change    *START* play    *C / B* back";
-    if (s->menu_page) return "*A / Right* change    *B* back    *C* bar";
-    if (m.kind == M_SLOTS) return "*Left / Right* slot    *A* load    *B* save    *C* send START";
+        return s->bar_live ? "*START* pause" : "*A* change    *START* play    *C / B* back";   /* no arrows: */
+    if (s->menu_page) return "*A* change    *B* back    *C* bar";                      /* plain to see */
+    if (m.kind == M_SLOTS) return "*A* load    *B* save    *C* send START";
     return "*A* choose    *B* continue    *C* send START";
 }
 
