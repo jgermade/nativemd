@@ -13,8 +13,8 @@
 #            name of nativemd-internal;
 #            git:VERSION (e.g. git:same): the same, over SSH (git@github.com:...), for
 #            accounts whose git has no HTTPS credentials for the private repository
-# Sonic 1 also fetches the art of the client's sprites mod (Sonic 1 Definitive's image, the
-# TOEI-style sheet): over git from nativemd-internal's orphan branch "art" (the clone's own
+# Sonic 1 also fetches the art of the client's sprites mod (Sonic 1 Definitive's image):
+# over git from nativemd-internal's orphan branch "art" (the clone's own
 # access), else as release assets with a GitHub token: GITHUB_TOKEN,
 # else gh's (gh auth token), else the one git uses for github.com over HTTPS (git
 # credential fill: the macOS keychain once a clone over HTTPS has worked).
@@ -196,30 +196,6 @@ if grep -q 'sonic-sprites-file=' "$DIR/sonic1/src/mods.c" 2>/dev/null; then
     fi
 else
     echo "up: this nativemd-internal ($KIND $REF) has no Sonic 1 Definitive sprites mod (try INTERNAL=same)" >&2
-fi
-# The TOEI-style sheet ("(Kinda) Toei Sonic Sprites (V.2)" by Welber13 (Dashboy), free to use
-# with credit): its PNG, a release asset of nativemd-internal (tag toei-sonic1-v2), fetched
-# once like the Definitive's and packed by the client's sprite_sheet_pack.py for its mod.
-TOEI_TAG=toei-sonic1-v2
-TOEI_MD5=f3fc3af226bcad30620609ab003cabdb
-TOEI_PNG="$W/s1/toei-sheet.png"
-TOEI_PACK="$W/s1/toei-sheet.bin"
-if [ -f "$DIR/sonic1/scripts/sprite_sheet_pack.py" ]; then
-    if [ ! -f "$TOEI_PNG" ]; then
-        if fetch_asset "$TOEI_TAG" '*.png' "$TOEI_MD5" "$TOEI_PNG" toei-sheet.png; then
-            echo "up: the TOEI sheet fetched (release $TOEI_TAG)"
-        else
-            echo "up: the TOEI sheet not available" >&2
-        fi
-    fi
-    if [ -f "$TOEI_PNG" ] && { [ ! -f "$TOEI_PACK" ] || [ "$DIR/sonic1/scripts/sprite_sheet_pack.py" -nt "$TOEI_PACK" ]; }; then
-        python3 -I "$DIR/sonic1/scripts/sprite_sheet_pack.py" "$TOEI_PNG" "$W/s1/s1built.bin" "$TOEI_PACK" > /dev/null ||
-            { rm -f "$TOEI_PACK"; echo "up: the TOEI sheet could not be packed (sprite_sheet_pack.py failed)" >&2; }
-    fi
-    if [ -f "$TOEI_PACK" ]; then
-        DEF_ARGS+=(--mod "sonic-sprites-toei=$TOEI_PACK")
-        echo "up: TOEI-style sprites by Welber13 ready; the menu (Mods, Sonic's sprites) chooses them"
-    fi
 fi
 # shellcheck disable=SC2086
 exec "$W/build-up/s1-play" "$W/s1/s1built.bin" ${DEF_ARGS[@]+"${DEF_ARGS[@]}"} ${UP_ARGS:-}
