@@ -57,7 +57,8 @@
  * (the picture uncovered, redrawn after each change: nmd_render_again), where Up / Down
  * step through the page's options (past its first or last: the page again) and C or B
  * return to the page. Keyboard: the arrows, A / Enter / Space (A), S (B), D (C); Esc,
- * Backspace and a controller's Back go back as B does, but never save (on the main page
+ * Backspace and a controller's Back go back as B does (in the bar, START runs the game
+ * under it: then C changes the value and START pauses again), but never save (on the main page
  * they continue), and Start (Enter held) closes it. It opens again as it was left. Buttons held when
  * it closes reach the game only once released. F5 / F9 save to / load from the current
  * slot while playing, with a message on the picture for 2 s. H shows or hides the game's
@@ -1381,10 +1382,11 @@ static void handle_events(nmd_sdl *s)
         case SDL_QUIT: s->quit = true; break;
         case SDL_KEYDOWN:
             if (s->menu_open && s->bar_live) {          /* the bar with the game running: the game has */
-                SDL_Keycode k = e.key.keysym.sym;       /* the keys but Enter (START) and Esc: pause */
+                SDL_Keycode k = e.key.keysym.sym;       /* the keys but Enter (START) and Esc: pause, */
                 if (!e.key.repeat && (k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_ESCAPE) &&
                     !(e.key.keysym.mod & (KMOD_ALT | KMOD_GUI)))
                     menu_key(s, 's');
+                else if (!e.key.repeat && k == SDLK_d) menu_key(s, 'a');   /* and D (C): the next value */
                 break;
             }
             if (s->menu_open && s->menu_page && s->menu_bar && !e.key.repeat &&   /* the bar: Enter is START */
@@ -1435,10 +1437,11 @@ static void handle_events(nmd_sdl *s)
                     menu_open(s);
                 break;
             }
-            if (s->bar_live) {                          /* the game has the pad but START (pause) */
+            if (s->bar_live) {                          /* the game has the pad but START (pause) and C */
                 if (e.cbutton.button == SDL_CONTROLLER_BUTTON_START || e.cbutton.button == SDL_CONTROLLER_BUTTON_BACK ||
                     e.cbutton.button == SDL_CONTROLLER_BUTTON_GUIDE)
                     menu_key(s, 's');
+                else if (e.cbutton.button == SDL_CONTROLLER_BUTTON_X) menu_key(s, 'a');   /* C: the next value */
                 break;
             }
             switch (e.cbutton.button) {                 /* as the game's pad: A, B, X = C */
@@ -1932,8 +1935,9 @@ static uint16_t poll_pad(void *user, int port, uint64_t frame)
      * game never sees it); let go sooner, the game gets Start for 4 frames from then.
      * "START": a press opens the menu (C on its main page gives the game one). */
     uint64_t now = SDL_GetPerformanceCounter(), half = SDL_GetPerformanceFrequency() / 2;
-    if (s->bar_live) {                                  /* the bar with the game running: START is */
-        s->start_was_down = start;                      /* the bar's (the events), never the game's */
+    if (s->bar_live) {                                  /* the bar with the game running: START and C */
+        b &= (uint16_t)~NMD_PAD_C;                      /* are the bar's (the events), never the game's */
+        s->start_was_down = start;
         s->start_t0 = start ? ~0ull : 0;
     } else if (!menu_allowed(s)) {                             /* no menu now (the game's logo, title): */
         if (start) b |= NMD_PAD_START;                  /* Start is the game's, as it is held */
