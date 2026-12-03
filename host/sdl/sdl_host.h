@@ -43,6 +43,8 @@ void     nmd_sdl_set_place_image(nmd_sdl *s, bool (*place_image)(uint32_t *argb,
 /* The counters saved with each slot (nmd_game.counters); NULL: none. */
 void     nmd_sdl_set_counters(nmd_sdl *s, int (*counters)(nmd_counter *out, int max));
 /* The game's status image for the menu's top right (nmd_game.status_image); NULL: none. */
+void     nmd_sdl_set_boxes(nmd_sdl *s, int (*boxes)(nmd_box *out, int max));   /* nmd_game.boxes */
+void     nmd_sdl_set_menu_allowed(nmd_sdl *s, bool (*menu_allowed)(void));   /* nmd_game.menu_allowed */
 void     nmd_sdl_set_status_image(nmd_sdl *s, bool (*status_image)(uint32_t *argb, int max_w, int max_h, int *w, int *h));
 bool     nmd_sdl_quit_requested(const nmd_sdl *s);
 /* Settings kept between runs: keys "scale", "fullscreen", "vsync", "frame-delay",

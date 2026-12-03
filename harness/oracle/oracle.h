@@ -70,6 +70,12 @@ uint64_t oracle_lag_frames(uint64_t *first_vint);
  */
 bool oracle_call(uint32_t addr, bool irq, uint64_t max_cycles);
 
+/* The HBlank status bit reads 1 while an HINT handler runs (contract, "VDP timing"): an
+ * interrupt call of the HINT vector's handler sets it, on the oracle (oracle_call) and on
+ * the C side (oracle_set_hblank, around the suite's call). */
+bool oracle_is_hint_handler(uint32_t addr);
+void oracle_set_hblank(bool on);
+
 /*
  * Hybrid execution: routines without C run on Musashi; when that code reaches
  * an address that has C, the C runs instead (and returns as by RTS). An ASM

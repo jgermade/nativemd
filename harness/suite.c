@@ -168,7 +168,10 @@ static bool run_candidate(const suite *s, const char *state, const run *expected
          * RTE (the oracle side returns through its RTE). The state was captured at the
          * handler's entry, so SR already holds the handler's mask. */
         m68k_regs saved = M68K;
+        bool hint = oracle_is_hint_handler(s->addr);
+        if (hint) oracle_set_hblank(true);
         call_routine(s->addr);
+        if (hint) oracle_set_hblank(false);
         M68K = saved;
     } else {
         call_routine(s->addr);

@@ -74,6 +74,8 @@ validated separately (own test ROMs, other emulators, MiSTer cores).
 
 - **Frames mode** (`--frames N`): reset, then NTSC line timing (262 lines × 3420 master
   clocks, 68000 at /7). The VDP raises HINT per line and VINT at the end of active display;
+  the HBlank status bit reads 1 while an HINT handler runs, as on the engine (contract,
+  "VDP timing"; so does an `--irq` suite call of the HINT vector's handler, on both sides);
   the run stops right after the `RTE` of the N-th VINT handler, the point where the engine's
   `nmd_run_frames(N)` stops. `--state S --pc ADDR` resumes instead of resetting: the
   registers and the machine come from S and the CPU starts at ADDR. A state saved at the
@@ -140,8 +142,8 @@ distinct inputs (Sonic 1's `CalcSine` saw 2 angles of 256 in 1500 frames). `nmd-
 derives states from a captured one: `--sweep FIELD=LO-HI` (exhaustive), `--rand FIELD=LO-HI`
 (uniform, reproducible with `--seed`), `--value FIELD=V`. FIELD is a register part
 (`d0.b`, `d1.w`, `a0.l`), a RAM location (`FFF636.l`) or RAM relative to an address register
-(`(a0+12).w`: a field of the object `a0` points to, after `a0` itself is generated); only
-that part changes. Ranges take a step (`0-7E:2` for even values, `D800-EFC0:40` for object
+(`(a0+12).w`: a field of the object `a0` points to, after `a0` itself is generated), or Z80
+RAM (`z1B88.b`, 0000-1FFF: a sound driver's mailbox); only that part changes. Ranges take a step (`0-7E:2` for even values, `D800-EFC0:40` for object
 slots).
 
 Random states are not enough on their own: on Sonic 1's `CalcAngle` a deliberate bug at

@@ -10,7 +10,8 @@
  *           location written as ADDR.b/.w/.l (hex 24-bit address, e.g. FFF636.l),
  *           or RAM relative to an address register as (aN+OFF).b/.w/.l, e.g.
  *           (a0+12).w for the field at offset $12 of the object a0 points to
- *           (the register's value in the generated state is used)
+ *           (the register's value in the generated state is used), or Z80 RAM as
+ *           zADDR.b/.w/.l (hex 0000-1FFF, bytes big-endian as written, e.g. z1B88.b)
  *   LO-HI   hex range; LO-HI:STEP restricts values to LO, LO+STEP, ... (e.g. even)
  *   --sweep one state per value of the range (at most 65536); other fields are
  *           randomised per state as given by --rand
@@ -33,6 +34,7 @@
 
 typedef struct field {
     bool     ram;
+    bool     z80;      /* Z80 RAM (zADDR, 0000-1FFF) */
     int      reg;      /* register field: 0-7 d, 8-15 a; RAM field: base aN or -1 */
     uint32_t addr;     /* RAM address, or offset from the base register */
     unsigned bytes;    /* 1, 2 or 4 */
@@ -74,7 +76,15 @@ static bool parse_field(const char *spec, field *f, bool want_range)
         else return false;
         *dot = 0;
     }
-    if (name[0] == '(') {                                   /* (aN+OFF) */
+    f->z80 = false;
+    if (name[0] == 'z') {                                   /* zADDR: Z80 RAM */
+        char *end;
+        f->addr = (uint32_t)strtoul(name + 1, &end, 16);
+        if (*end || end == name + 1 || f->addr > 0x1FFF) return false;
+        f->ram = true;
+        f->z80 = true;
+        f->reg = -1;
+    } else if (name[0] == '(') {                            /* (aN+OFF) */
         unsigned n;
         unsigned long off;
         char close;
@@ -114,6 +124,11 @@ static uint32_t field_value(const field *f, uint64_t k) { return f->lo + (uint32
 
 static void apply(nmd_state_image *s, const field *f, uint32_t v)
 {
+    if (f->z80) {                                           /* big-endian as written, like RAM */
+        for (unsigned i = 0; i < f->bytes; i++)
+            s->z80_ram[(f->addr + i) & 0x1FFF] = (uint8_t)(v >> (8 * (f->bytes - 1 - i)));
+        return;
+    }
     if (f->ram) {
         uint32_t a = (f->reg >= 8 ? s->regs.a[f->reg - 8] + f->addr : f->addr) & 0xFFFF;
         for (unsigned i = 0; i < f->bytes; i++)

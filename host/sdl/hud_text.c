@@ -117,3 +117,39 @@ void hud_text_draw(SDL_Renderer *r, hud_font *f, float x, float y, const char *t
         x += advance(f, c);
     }
 }
+
+void hud_text_draw_slant(SDL_Renderer *r, hud_font *f, float x, float y, const char *text, float slant)
+{
+#if SDL_VERSION_ATLEAST(2, 0, 18)
+    Uint8 cr, cg, cb, ca;
+    SDL_GetRenderDrawColor(r, &cr, &cg, &cb, &ca);
+    SDL_Color col = { cr, cg, cb, ca };                 /* the vertices' colour, not the texture's mod */
+    SDL_SetTextureColorMod(f->tex, 255, 255, 255);
+    SDL_SetTextureAlphaMod(f->tex, 255);
+    int tw, th;
+    SDL_QueryTexture(f->tex, NULL, NULL, &tw, &th);
+    float base = y + f->ascent, x0 = x - slant * f->ascent * 0.4f;   /* centred on the slant */
+    x = x0;
+    for (const char *p = text; *p; p++) {
+        int c = *p;
+        if (c < FIRST || c >= FIRST + COUNT) continue;
+        const stbtt_packedchar *g = &f->chars[c - FIRST];
+        float shift = c >= '0' && c <= '9' ? (f->digit_adv - g->xadvance) / 2 : 0;
+        if (c != ' ') {
+            float l = x + shift + g->xoff, rr = x + shift + g->xoff2, t = base + g->yoff, b = base + g->yoff2;
+            float st = -g->yoff * slant, sb = -g->yoff2 * slant;   /* above the baseline: to the right */
+            float u0 = (float)g->x0 / (float)tw, u1 = (float)g->x1 / (float)tw;
+            float v0 = (float)g->y0 / (float)th, v1 = (float)g->y1 / (float)th;
+            SDL_Vertex v[4] = {
+                { { l + st, t }, col, { u0, v0 } }, { { rr + st, t }, col, { u1, v0 } },
+                { { rr + sb, b }, col, { u1, v1 } }, { { l + sb, b }, col, { u0, v1 } } };
+            static const int idx[6] = { 0, 1, 2, 0, 2, 3 };
+            SDL_RenderGeometry(r, f->tex, v, 4, idx, 6);
+        }
+        x += advance(f, c);
+    }
+#else
+    (void)slant;
+    hud_text_draw(r, f, x, y, text);
+#endif
+}

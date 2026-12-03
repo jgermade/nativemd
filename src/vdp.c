@@ -160,6 +160,7 @@ static void ctrl_write(uint16_t w)
  * HBlank starts), clear otherwise (contract, "VDP timing"). Not state: only inside a handler. */
 static bool in_hint;
 void vdp_set_in_hint(bool on) { in_hint = on; }
+bool vdp_in_hint(void) { return in_hint; }
 
 static uint16_t status(void)
 {

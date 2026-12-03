@@ -153,6 +153,12 @@ const uint8_t *nmd_overlay_mask(void);
 /* Hidden: the overlay tiles' sprites are not drawn (a host's menu: the picture behind it
  * without the HUD; nmd_render_again draws it so). */
 void     nmd_set_overlay_hidden(bool hidden);
+/* Status tiles: up to 8 inclusive ranges of the HUD's tiles that are the game's status
+ * (Sonic 1: the lives counter), which a host's menu shows its own way (nmd_game.status_image).
+ * Hidden: their sprites are not drawn, the rest of the HUD is (a host's bar over the game).
+ * A picture option: not machine state. */
+void     nmd_set_status_tiles(const uint16_t (*ranges)[2], int n);
+void     nmd_set_status_hidden(bool hidden);
 void     nmd_set_smoothing(int mode);
 int      nmd_get_smoothing(void);
 unsigned nmd_get_render_scale(void);

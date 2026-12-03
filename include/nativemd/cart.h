@@ -125,6 +125,15 @@ typedef struct nmd_counter {
     int      value;
 } nmd_counter;
 
+/* A collision box the game reports (nmd_game.boxes), in the view's pixels as a sprite's
+ * (0, 0: the 320 or 256 view's top left; a wide picture's sides are at x < 0 and x >= 320),
+ * and what it is. */
+enum { NMD_BOX_PLAYER, NMD_BOX_ENEMY, NMD_BOX_ITEM, NMD_BOX_HURT, NMD_BOX_SPECIAL };
+typedef struct nmd_box {
+    int x, y, w, h;
+    int kind;                                    /* NMD_BOX_* */
+} nmd_box;
+
 typedef struct nmd_game {
     const char        *name;
     const nmd_routine *routines;
@@ -152,6 +161,13 @@ typedef struct nmd_game {
     /* The game's status as it draws it (Sonic 1: its lives counter), for the top right of
      * the host's menu; as place_image. */
     bool             (*status_image)(uint32_t *argb, int max_w, int max_h, int *w, int *h);
+    /* Whether the host's menu may open now (Sonic 1: not on the SEGA logo, the title screen
+     * nor a demo); while it may not, Start goes to the game. Reads only; NULL: always. */
+    bool             (*menu_allowed)(void);
+    /* The collision boxes now (Sonic 1: Sonic's and those of the objects he can touch), for
+     * a host's "Collision boxes" view: up to max into out; returns how many. Reads only;
+     * NULL: none (the host offers no such view). */
+    int              (*boxes)(nmd_box *out, int max);
 } nmd_game;
 
 /* Parse the header of a ROM image. Returns false if the image is too small. */
