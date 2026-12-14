@@ -158,6 +158,8 @@ struct nmd_sdl {
     bool                slots_read;          /* slot_tex / slot_name read since the menu opened */
     SDL_Texture        *blur_tex;            /* the picture behind the menu, small and blurred */
     int                 blur_w, blur_h;
+    uint64_t            close_t0;            /* when the menu closed: the overlay fades out */
+    float               blur_dim;            /* the black over it (0..1): more for a bright picture */
     hud_font           *font_small;          /* the hints, the notes' small text */
     hud_font           *font_count;          /* the slots' counters: digits as tall as the icons */
     hud_font           *font_live;           /* the game's lives at the top right (no status image) */
@@ -679,7 +681,7 @@ static void menu_change(nmd_sdl *s, menu_item m, int dir)
 {
     switch (m.kind) {
     case M_HEADER:   break;
-    case M_CONTINUE: s->menu_open = false; return;
+    case M_CONTINUE: s->close_t0 = SDL_GetPerformanceCounter(); s->menu_open = false; return;
     case M_QUIT:     s->quit = true; s->menu_open = false; return;
     case M_SCALE: {
         int k = window_scale(s) + dir;
@@ -737,6 +739,7 @@ static bool menu_allowed(const nmd_sdl *s) { return !s->menu_allowed || s->menu_
 
 static void menu_close(nmd_sdl *s)
 {
+    if (s->menu_open && !s->bar_live) s->close_t0 = SDL_GetPerformanceCounter();
     s->menu_open = false;
     s->bar_live = false;
     s->confirm = 0;
@@ -775,6 +778,7 @@ static void menu_open(nmd_sdl *s)
     s->bar_t0 = 0;
     s->slots_read = false;
     s->menu_t0 = s->open_t0 = SDL_GetPerformanceCounter();
+    s->close_t0 = 0;
     nmd_set_overlay_hidden(true);                       /* the picture behind without the game's HUD */
     nmd_set_status_hidden(false);
     s->redraw = true;
@@ -1046,8 +1050,8 @@ static void draw_menu(nmd_sdl *s)
     float an = 1, dy = 0;                               /* the element drawn: its fade and drop */
     float pb = s->menu_page ? bar_progress(s) : 0, fa = 1;   /* into the bar; an element's fade for it */
 #define SETC(R_, G_, B_, A_) SDL_SetRenderDrawColor(r, R_, G_, B_, (Uint8)((A_) * an * fa))
-#define ANIM(delay) do { an = ease(age, (delay), 0.22); dy = -(1 - an) * (float)px * 0.9f; } while (0)
-#define ANIM_OPEN(delay) do { an = ease(oage, (delay), 0.22); dy = -(1 - an) * (float)px * 0.9f; } while (0)
+#define ANIM(delay) do { an = ease(age, (delay), 0.14); dy = -(1 - an) * (float)px * 0.9f; } while (0)
+#define ANIM_OPEN(delay) do { an = ease(oage, (delay), 0.14); dy = -(1 - an) * (float)px * 0.9f; } while (0)
     if (s->font && s->font_small) {
         slots_read(s);
         menu_item it[96];
@@ -1058,7 +1062,7 @@ static void draw_menu(nmd_sdl *s)
         const char *label;
         /* the place, top centre */
         if (s->place_tex) {                             /* the game's title, top left, at its scale */
-            ANIM_OPEN(0.05);
+            ANIM_OPEN(0.03);
             /* its main text as tall as the status at the right (drawn at the game's whole
              * scale), their tops level; else half the game's scale */
             float k = (float)oh / 224.0f / 2.0f, top = pad;
@@ -1075,7 +1079,7 @@ static void draw_menu(nmd_sdl *s)
             char place[64] = "";
             s->place(place, sizeof place);
             if (place[0]) {                             /* fading in, coming down */
-                ANIM_OPEN(0.05);
+                ANIM_OPEN(0.03);
                 SETC(255, 230, 90, 255);
                 text_mid(r, s->font, (float)ow / 2, pad * 0.8f + dy, place);
             }
@@ -1083,7 +1087,7 @@ static void draw_menu(nmd_sdl *s)
         /* the game being played: its first counter (Sonic 1: the lives) at the top right,
          * the icon and the number as tall, as the slots show them */
         if (s->status_tex) {                            /* as the game draws it, at its size */
-            ANIM_OPEN(0.05);
+            ANIM_OPEN(0.03);
             float k = floorf((float)oh / 224.0f + 0.5f);
             if (k < 1) k = 1;
             SDL_FRect b = { (float)ow - pad - (float)s->status_w * k, pad + dy, (float)s->status_w * k, (float)s->status_h * k };
@@ -1105,7 +1109,7 @@ static void draw_menu(nmd_sdl *s)
                 if (s->live_icon) SDL_UpdateTexture(s->live_icon, NULL, now[0].icon, now[0].w * 4);
                 s->font_live = hud_font_get(r, s->font_live, (int)((float)now[0].h * ik / 0.72f));
                 if (s->live_icon && s->font_live) {
-                    ANIM_OPEN(0.05);
+                    ANIM_OPEN(0.03);
                     char v[16];
                     snprintf(v, sizeof v, "%d", now[0].value);
                     float iw = (float)now[0].w * ik, ih = (float)now[0].h * ik, gw = pad * 0.4f;
@@ -1178,7 +1182,7 @@ static void draw_menu(nmd_sdl *s)
             float ybar = note1 - lh * 0.85f;            /* the selected row's place in the bar */
             float shift = (ybar - (vtop + pos[sel] - s->scroll_cur)) * pb;
             float ltop = top0 + (ybar - lh * 0.2f - top0) * pb, lbot = bot0 + (ybar + lh * 0.75f - bot0) * pb;
-            ANIM(0.08);
+            ANIM(0.05);
             fa = 1 - pb;
             SETC(255, 230, 90, 255);
             text_mid(r, s->font, (float)ow / 2, ytitle + dy, s->menu_page == 1 ? "Graphic options" : "Mods");
@@ -1200,7 +1204,7 @@ static void draw_menu(nmd_sdl *s)
             if (clip.h > 0) SDL_RenderSetClipRect(r, &clip);
             for (int i = 0; i < n; i++) {
                 bool isel = i == s->menu_sel;
-                ANIM(0.12 + 0.035 * i);
+                ANIM(0.07 + 0.02 * i);
                 fa = isel ? 1 : 1 - pb;
                 float yy = vtop + (i < 96 ? pos[i] : 0) - s->scroll_cur + shift + dy;
                 if (yy < ltop - lh * 2 || yy > lbot + lh) continue;
@@ -1235,7 +1239,7 @@ static void draw_menu(nmd_sdl *s)
         } else
         for (int i = 0; i < n; i++) {
             bool sel = i == s->menu_sel;
-            ANIM(0.12 + 0.035 * i);                     /* each in turn, top to bottom */
+            ANIM(0.07 + 0.02 * i);                     /* each in turn, top to bottom */
             y += dy;
             if (it[i].kind == M_HEADER) {
                 SETC(150, 160, 185, 255);
@@ -1343,7 +1347,7 @@ static void draw_menu(nmd_sdl *s)
             }
             y += lh - dy;
         }
-        an = ease(age, 0.12 + 0.035 * n, 0.22);         /* the note and the keys last */
+        an = ease(age, 0.07 + 0.02 * n, 0.14);         /* the note and the keys last */
         /* the note (or a save / load's outcome) and the keys, at the bottom */
         const char *note = it[s->menu_sel].kind == M_OPTION ? s->options[it[s->menu_sel].option].note : NULL;
         if (s->save_msg[0]) note = s->save_msg;
@@ -1480,7 +1484,11 @@ static unsigned fit_width(const nmd_sdl *s)
 }
 
 /* The picture behind the menu: averaged down to a quarter of the console's size, then
- * blurred twice with a 3 x 3 box; drawn stretched with linear filtering (soft). */
+ * blurred twice with a 3 x 3 box; drawn stretched with linear filtering (soft). Its
+ * highlights are compressed (above 96 of luma, a third as steep) and the black drawn over
+ * it (blur_dim) is set from its mean luma: 47% for a usual picture, more for a bright one
+ * (a white flash, a special stage), so the menu's backdrop stays as dark and as muted
+ * whatever is playing. */
 static void draw_blur(nmd_sdl *s, const uint32_t *argb, int width, int height, int k)
 {
     unsigned stride = nmd_framebuffer_stride();
@@ -1522,6 +1530,21 @@ static void draw_blur(nmd_sdl *s, const uint32_t *argb, int width, int height, i
                 for (int c = 0; c < 3; c++) b[y * bw + x][c] = sum[c] / (float)n;
             }
     }
+    double mean = 0;
+    for (int i = 0; i < bw * bh; i++) {                 /* highlights compressed, saturation kept */
+        float *c = img[0][i];
+        float l = 0.299f * c[0] + 0.587f * c[1] + 0.114f * c[2];
+        if (l > 96.0f) {
+            float m = (96.0f + (l - 96.0f) / 3.0f) / l;
+            for (int j = 0; j < 3; j++) c[j] *= m;
+            l *= m;
+        }
+        mean += l;
+    }
+    mean /= (double)(bw * bh);
+    float dim = 120.0f / 255.0f, target = 55.0f;        /* the backdrop's mean luma at most */
+    if (mean > 0 && 1.0 - target / mean > dim) dim = (float)(1.0 - target / mean);
+    s->blur_dim = dim > 0.85f ? 0.85f : dim;
     void *pixels;
     int pitch;
     if (SDL_LockTexture(s->blur_tex, NULL, &pixels, &pitch) != 0) return;
@@ -1603,17 +1626,26 @@ static void draw(nmd_sdl *s, const uint32_t *argb, int width, int height)
     SDL_Rect src = { 0, 0, width, height }, dst = { 0, 0, lw, h1 };
     SDL_RenderCopy(s->renderer, s->texture, &src, &dst);
     if (s->show_boxes && s->boxes && (!s->menu_open || s->bar_live)) draw_boxes(s, w1, h1);
-    float pb = s->menu_open && s->menu_page ? bar_progress(s) : 0;
-    if (s->menu_open && pb < 1) {                       /* behind the menu: the picture blurred, */
-        float fade = ease(open_age(s), 0, 0.18) * (1 - pb);   /* fading in (out into the bar) */
+    float pb = s->menu_open && s->menu_page ? bar_progress(s) : 0, fade = 0;
+    if (s->menu_open && pb < 1)                         /* the overlay fading in (out into the bar) */
+        fade = ease(open_age(s), 0, 0.25) * (1 - pb);
+    else if (!s->menu_open && s->close_t0) {            /* closed: fading out */
+        double t = (double)(SDL_GetPerformanceCounter() - s->close_t0) / (double)SDL_GetPerformanceFrequency();
+        fade = 1 - ease(t, 0, 0.16);
+        if (fade <= 0) s->close_t0 = 0;
+    }
+    if (fade > 0) {                                     /* behind the menu: the picture blurred, */
+        s->blur_dim = 120.0f / 255.0f;                  /* draw_blur sets it from the picture */
         draw_blur(s, argb, width, height, k);
-        if (s->blur_tex) {
+        if (s->blur_tex) {                              /* zooming out to rest as it comes in */
+            float z = 1 + 0.06f * (1 - fade);
+            SDL_FRect zd = { (float)lw * (1 - z) / 2, (float)h1 * (1 - z) / 2, (float)lw * z, (float)h1 * z };
             SDL_SetTextureBlendMode(s->blur_tex, SDL_BLENDMODE_BLEND);
             SDL_SetTextureAlphaMod(s->blur_tex, (Uint8)(255 * fade));
-            SDL_RenderCopy(s->renderer, s->blur_tex, NULL, &dst);
+            SDL_RenderCopyF(s->renderer, s->blur_tex, NULL, &zd);
         }
         SDL_SetRenderDrawBlendMode(s->renderer, SDL_BLENDMODE_BLEND);
-        SDL_SetRenderDrawColor(s->renderer, 0, 0, 0, (Uint8)(120 * fade));   /* darker, */
+        SDL_SetRenderDrawColor(s->renderer, 0, 0, 0, (Uint8)(255 * s->blur_dim * fade));   /* darker */
         SDL_RenderFillRect(s->renderer, NULL);
         SDL_SetRenderDrawBlendMode(s->renderer, SDL_BLENDMODE_NONE);
     }

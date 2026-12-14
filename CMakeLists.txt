@@ -331,6 +331,26 @@ if(NMD_BUILD_TESTS)
     set_tests_properties(hello_savestate_in PROPERTIES DEPENDS hello_savestate_out)
     set_tests_properties(hello_savestate_in_state PROPERTIES DEPENDS "hello_savestate_in;hello_resume_whole")
     set_tests_properties(hello_savestate_same_run_state PROPERTIES DEPENDS "hello_savestate_same_run;hello_resume_whole")
+    # The same with no C at all: the savestate's entry (WaitLoopEnd) is original code, run
+    # by the hybrid as the game's main routine (no return address pushed).
+    add_executable(hello-asm-hybrid tests/hello/hello_asm_main.c)
+    target_link_libraries(hello-asm-hybrid PRIVATE nmd_harness)
+    target_include_directories(hello-asm-hybrid PRIVATE tests/hello harness)
+    target_compile_options(hello-asm-hybrid PRIVATE ${NMD_WARNINGS})
+    set(HYB hello-asm-hybrid ${HELLO_ROM} --sym ${HELLO_SYM} --idle WaitLoop:WaitLoopEnd)
+    add_test(NAME hello_asm_savestate_out COMMAND ${HYB} --frames 4 --savestate-out 4:${OUT}/asm4.nmsv)
+    add_test(NAME hello_asm_savestate_in
+        COMMAND ${HYB} --frames 6 --savestate-in 0:${OUT}/asm4.nmsv --state-out ${OUT}/asm_in.nmds)
+    add_test(NAME hello_asm_savestate_in_state
+        COMMAND nmd-statediff --ignore-ram FFFD00-FFFDFF ${OUT}/resume10.nmds ${OUT}/asm_in.nmds)
+    add_test(NAME hello_asm_savestate_same_run
+        COMMAND ${HYB} --frames 16 --savestate-out 4:${OUT}/asm4b.nmsv --savestate-in 10:${OUT}/asm4b.nmsv
+                --state-out ${OUT}/asm_same.nmds)
+    add_test(NAME hello_asm_savestate_same_run_state
+        COMMAND nmd-statediff --ignore-ram FFFD00-FFFDFF ${OUT}/resume10.nmds ${OUT}/asm_same.nmds)
+    set_tests_properties(hello_asm_savestate_in PROPERTIES DEPENDS hello_asm_savestate_out)
+    set_tests_properties(hello_asm_savestate_in_state PROPERTIES DEPENDS "hello_asm_savestate_in;hello_resume_whole")
+    set_tests_properties(hello_asm_savestate_same_run_state PROPERTIES DEPENDS "hello_asm_savestate_same_run;hello_resume_whole")
     set(HYB nmd-hybrid ${HELLO_ROM} --sym ${HELLO_SYM} --idle WaitLoop:WaitLoopEnd)
     add_test(NAME hello_resume_needs_pc
         COMMAND ${HYB} --frames 6 --state ${OUT}/resume4.nmds)

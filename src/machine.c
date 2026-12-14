@@ -193,12 +193,28 @@ uint32_t nmd_entry_pc(void)
     return entry_pc ? entry_pc : be32(NMD.rom + HW_VEC_RESET) & 0xFFFFFF;
 }
 
+/* Set while the game's main routine (the reset, an entry, a resume's continuation) is being
+ * started without C: a missing-routine handler runs it as the main routine (no return
+ * address pushed: it never returns, or returns to what the stack already holds). */
+static bool main_starting;
+
+bool nmd_take_main_start(void)
+{
+    bool was = main_starting;
+    main_starting = false;
+    return was;
+}
+
 static void run_main(uint32_t pc, const char *what)
 {
     nmd_routine_fn fn = find_routine(pc);
     if (fn) nmd_run_c(pc, fn);
-    else if (!nmd_run_missing_routine(pc, false))
-        nmd_fatal("%s: no C for %06X", what, pc);
+    else {
+        main_starting = true;
+        bool ran = nmd_run_missing_routine(pc, false);
+        main_starting = false;
+        if (!ran) nmd_fatal("%s: no C for %06X", what, pc);
+    }
 }
 
 static void game_entry(void)
