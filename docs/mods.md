@@ -61,6 +61,7 @@ objects over the wider view.
 |---|---|---|
 | `input-early` | V-INT's ReadJoypads moved to when WaitForVint returns | as Sonic 1's; off by default, also in s2-play; check: `sonic2/scripts/input_early.sh` |
 | `widescreen` | the planes' strips and first rows (`draw.c`, `levelsetup.c`, `titlecardart.c`), BuildSprites' culling and the water's surface (`sprites.c`), the rings' window, the HUD, the players' sides (LevelBound); width, blanking and the redraw when it changes: `mods.c`, before V-INT's end | `--width 336-424`, `--mod width=auto`, `wide-ends=black`, `wide-hud=view`; off by default, also in s2-play. No camera or object loading change. Title, menus, special stage and ending between black sides; two players at 320. What waits until it is on screen starts sooner. Check: `sonic2/scripts/widescreen.sh` |
+| `shield`, `waterfalls` | `seethrough.c` (the art pack's entries, set at V-INT); BuildSprites for the shield (`sprites.c`) | `--mod shield=1-4`: the outer ring and the pulsing core, which the game shows in turns, both every frame at an alpha (soft, normal, strong, smooth pulse: half steps between its five bands). `--mod waterfalls`, `waterfalls=filled`: Emerald Hill's (sprites) and Aquatic Ruin's (plane A). Off by default, also in s2-play; two players: no shield mod. Check: `sonic2/scripts/see_through.sh` |
 
 ## Checks
 
@@ -145,7 +146,7 @@ a ROM address.
 - Engine (`src/pack.c`, `nativemd.h`): `nmd_pack_alpha(pattern, line, alpha)` (the tile's
   own colours, blended; `nmd_pack_alphas`: one alpha per colour index, e.g. highlights
   opaque), `nmd_pack_hblend(pattern, line, on)` (where the tile is, empty pixels included,
-  and nothing opaque of another tile in front, the finished picture blended 1-2-1 across
+  and nothing opaque of another tile in front (a translucent sprite does not count), the finished picture blended 1-2-1 across
   columns: what composite video did to 1-pixel dithered stripes, e.g. a waterfall's water
   every other column with the background between), `nmd_pack_image(pattern, line, argb[64])` (an 8x8 true-colour
   replacement with alpha, flipped as the tile), `nmd_pack_clear`. A cache of the 2048 VRAM
