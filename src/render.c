@@ -385,8 +385,8 @@ static bool compose_blended(uint32_t *row, unsigned width, const px *a, const px
         bool fx = false, seen_top = false;
         for (int i = 0; i < 8 && n < 4; i++) {
             if ((order[i]->pri != 0) != (i < 4)) continue;
-            if (!seen_top && order[i]->fx) fx = true;  /* an hblend tile at or above the top pixel */
-            if (order[i]->col) { l[n++] = order[i]; seen_top = true; }
+            if (!seen_top && order[i]->fx) fx = true;  /* an hblend tile at or above the first opaque pixel */
+            if (order[i]->col) { l[n++] = order[i]; seen_top |= !order[i]->tr; }
         }
         soft[x] = fx;
         any_soft |= fx;

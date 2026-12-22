@@ -220,6 +220,17 @@ static void test_pack(void)
     CHECK(pixel(2, 16) == 0xFF80FF80u && pixel(3, 16) == 0xFF80FF80u, "hblend: stripes merged: %08X %08X",
           pixel(2, 16), pixel(3, 16));
     CHECK(pixel(9, 16) == WHITE, "hblend: plane B beside the tile untouched: %08X", pixel(9, 16));
+    /* A sprite in front: opaque, the stripes behind it do not blur it; translucent, they show
+     * through it merged. */
+    sprite(0, 128 + 16, 0, 0, 0x0002, 128 + 0);
+    nmd_run_frames(1);
+    CHECK(pixel(2, 16) == GREEN && pixel(3, 16) == GREEN, "hblend: behind an opaque sprite: %08X", pixel(3, 16));
+    nmd_pack_alpha(green, 0, 128);
+    nmd_run_frames(1);
+    CHECK(pixel(2, 16) == 0xFF40FF40u && pixel(3, 16) == 0xFF40FF40u, "hblend: behind a translucent sprite: %08X %08X",
+          pixel(2, 16), pixel(3, 16));
+    nmd_pack_alpha(green, 0, 255);
+    sprite(0, 0, 0, 0, 0x0002, 0);
 
     /* An entry for one flip: tile 1 H-flipped at (3,0) drawn with the image, unflipped at
      * (2,0) as the tile itself. */
