@@ -96,7 +96,7 @@ target_link_libraries(nmd_compare PUBLIC nativemd)
 target_compile_options(nmd_compare PRIVATE ${NMD_WARNINGS})
 
 # Oracle (Musashi + the engine's hardware), suites and hybrid execution.
-add_library(nmd_harness STATIC harness/oracle/oracle.c harness/oracle/oracle_cli.c harness/suite.c harness/hybrid.c harness/png.c harness/pack_load.c)
+add_library(nmd_harness STATIC harness/oracle/oracle.c harness/oracle/oracle_cli.c harness/suite.c harness/hybrid.c harness/png.c harness/pack_load.c harness/z80interp.c)
 target_include_directories(nmd_harness PUBLIC harness PRIVATE third_party)
 target_link_libraries(nmd_harness PUBLIC nativemd nmd_compare musashi_cpu)
 target_compile_options(nmd_harness PRIVATE ${NMD_WARNINGS})
@@ -167,6 +167,10 @@ if(NMD_BUILD_TESTS)
     target_link_libraries(test_sound PRIVATE nativemd m)
     target_compile_options(test_sound PRIVATE ${NMD_WARNINGS})
     add_test(NAME sound COMMAND test_sound WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    add_executable(test_z80 tests/test_z80.c)
+    target_link_libraries(test_z80 PRIVATE nmd_harness)
+    target_compile_options(test_z80 PRIVATE ${NMD_WARNINGS})
+    add_test(NAME z80 COMMAND test_z80 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
     set(HELLO_DIR ${CMAKE_CURRENT_SOURCE_DIR}/tests/hello)
     set(OUT ${CMAKE_CURRENT_BINARY_DIR})
@@ -293,6 +297,21 @@ if(NMD_BUILD_TESTS)
         set_tests_properties(hello_hybrid_${MODE}_trace hello_hybrid_${MODE}_state
             PROPERTIES DEPENDS "hello_hybrid_${MODE};hello_oracle")
     endforeach()
+
+    # Hybrid --coverage: without C, the instructions the oracle executed; with all in C, none.
+    add_test(NAME hello_hybrid_coverage
+        COMMAND nmd-hybrid ${HELLO_ROM} --sym ${HELLO_SYM} --idle WaitLoop:WaitLoopEnd --frames 10
+                --input ${HELLO_DIR}/hello.input --coverage ${OUT}/hybrid.cov)
+    add_test(NAME hello_hybrid_coverage_all
+        COMMAND ${CMAKE_COMMAND} -E compare_files ${OUT}/hello.cov ${OUT}/hybrid.cov)
+    set_tests_properties(hello_hybrid_coverage_all PROPERTIES DEPENDS "hello_hybrid_coverage;hello_oracle")
+    file(WRITE ${OUT}/empty.cov "")
+    add_test(NAME hello_hybrid_coverage_c
+        COMMAND hello-hybrid ${HELLO_ROM} --sym ${HELLO_SYM} --idle WaitLoop:WaitLoopEnd --frames 10
+                --input ${HELLO_DIR}/hello.input --coverage ${OUT}/hybrid_c.cov)
+    add_test(NAME hello_hybrid_coverage_none
+        COMMAND ${CMAKE_COMMAND} -E compare_files ${OUT}/empty.cov ${OUT}/hybrid_c.cov)
+    set_tests_properties(hello_hybrid_coverage_none PROPERTIES DEPENDS hello_hybrid_coverage_c)
 
     # Hybrid from a saved state (--state, --pc): 4 frames from power-on, then 6 more from
     # the state at WaitLoop. Same trace as the oracle resumed there, same end state as

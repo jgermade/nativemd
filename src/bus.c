@@ -368,28 +368,72 @@ uint8_t m68k_tas(uint32_t addr)
 /* Routines by address                                                       */
 /* ------------------------------------------------------------------------ */
 
+/* The game's table by address: a hash table (the harness looks at every instruction). */
+static const nmd_routine **routine_index;
+static size_t routine_mask;
+
+static size_t routine_slot(uint32_t addr)
+{
+    size_t i = (addr >> 1) * 2654435761u & routine_mask;
+    while (routine_index[i] && routine_index[i]->addr != addr) i = (i + 1) & routine_mask;
+    return i;
+}
+
+void routines_index(const nmd_game *g)
+{
+    free(routine_index);
+    routine_index = NULL;
+    if (!g) return;
+    size_t size = 64;
+    while (size < g->routine_count * 4) size *= 2;
+    routine_index = calloc(size, sizeof *routine_index);
+    if (!routine_index) nmd_fatal("out of memory for the routine table");
+    routine_mask = size - 1;
+    for (size_t i = 0; i < g->routine_count; i++) {
+        size_t at = routine_slot(g->routines[i].addr);
+        if (!routine_index[at]) routine_index[at] = &g->routines[i];   /* the first of two */
+    }
+}
+
 nmd_routine_fn find_routine(uint32_t addr)
 {
-    addr &= 0xFFFFFF;
-    const nmd_game *g = NMD.game;
-    if (!g) return NULL;
-    for (size_t i = 0; i < g->routine_count; i++)
-        if (g->routines[i].addr == addr) return g->routines[i].fn;
-    return NULL;
+    if (!routine_index) return NULL;
+    const nmd_routine *r = routine_index[routine_slot(addr & 0xFFFFFF)];
+    return r ? r->fn : NULL;
 }
 
 static const char *routine_name(uint32_t addr)
 {
-    const nmd_game *g = NMD.game;
-    for (size_t i = 0; g && i < g->routine_count; i++)
-        if (g->routines[i].addr == addr && g->routines[i].name) return g->routines[i].name;
-    return "?";
+    const nmd_routine *r = routine_index ? routine_index[routine_slot(addr)] : NULL;
+    return r && r->name ? r->name : "?";
+}
+
+/*
+ * An address with no C where the ROM has only a jump (jmp (xxx).l, jmp (xxx).w, bra: an
+ * assembler's jump islands, a loop's end) stands for the routine it jumps to: no register,
+ * flag or data access in between.
+ */
+uint32_t follow_jumps(uint32_t addr)
+{
+    for (int n = 0; n < 4 && !find_routine(addr) && !(addr & 1) && addr + 6 <= NMD.rom_size; n++) {
+        uint16_t op = nmd_bus_rd16_raw(addr), w = nmd_bus_rd16_raw(addr + 2);
+        if (op == 0x4EF9)      addr = ((uint32_t)w << 16 | nmd_bus_rd16_raw(addr + 4)) & 0xFFFFFF;
+        else if (op == 0x4EF8) addr = (uint32_t)(int16_t)w & 0xFFFFFF;
+        else if (op == 0x6000) addr = (addr + 2 + (uint32_t)(int16_t)w) & 0xFFFFFF;
+        else if (op >> 8 == 0x60 && !(op & 1)) addr = (addr + 2 + (uint32_t)(int8_t)op) & 0xFFFFFF;
+        else break;
+    }
+    return addr;
 }
 
 void call_routine(uint32_t addr)
 {
     addr &= 0xFFFFFF;
     nmd_routine_fn fn = find_routine(addr);
+    if (!fn) {
+        uint32_t to = follow_jumps(addr);
+        if ((fn = find_routine(to))) addr = to;
+    }
     if (!fn) {
         if (nmd_run_missing_routine(addr, false)) return;
         nmd_fatal("call_routine: no C for 68k address %06X", addr);
@@ -403,6 +447,10 @@ void jump_routine(uint32_t addr)
 {
     addr &= 0xFFFFFF;
     nmd_routine_fn fn = find_routine(addr);
+    if (!fn) {
+        uint32_t to = follow_jumps(addr);
+        if ((fn = find_routine(to))) addr = to;
+    }
     if (!fn) {
         if (nmd_run_missing_routine(addr, false)) return;
         nmd_fatal("jump_routine: no C for 68k address %06X", addr);

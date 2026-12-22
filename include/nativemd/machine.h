@@ -137,7 +137,8 @@ typedef void (*nmd_routine_fn)(void);
  * table (see nmd_game in cart.h). Routines are usually abi_ wrappers that
  * take their arguments from M68K and store results back.
  *
- * A missing address is a fatal error, never a silent fallback.
+ * A missing address is a fatal error, never a silent fallback; one where the ROM has only
+ * a jump (jmp, bra.w) stands for the routine at its end.
  */
 void call_routine(uint32_t addr);   /* JSR/BSR to an address held in data   */
 

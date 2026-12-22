@@ -325,7 +325,7 @@ void nmd_state_apply(const nmd_state_image *s)
     NMD.z80.bank = s->z80_bank;
     memcpy(NMD.z80.ym_addr, s->ym_addr, 2);
     memcpy(NMD.z80.ym_reg, s->ym_reg, sizeof s->ym_reg);
-    NMD.z80.restart = true;                     /* the Z80 program starts over at 0000 */
+    z80_state_restored();                       /* the Z80 program starts over at 0000 */
     memcpy(NMD.snd.psg.tone, s->psg_tone, sizeof s->psg_tone);
     memcpy(NMD.snd.psg.vol, s->psg_vol, 4);
     NMD.snd.psg.noise = s->psg_noise;

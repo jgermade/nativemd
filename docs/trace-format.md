@@ -13,11 +13,16 @@ R8 A10003 -> 7F         68000 8-bit read
 W8 FF0002 <- 01         68000 8-bit write
 ZR8 4000 -> 00          Z80 read  (4-digit Z80 address)
 ZW8 4001 <- 2B          Z80 write
+ZW8 4001 <- 2B @1204    the same with its time, when asked for (nmd_trace_z80_chips)
 # call 000200 Main      comment (ignored when comparing)
 ```
 
 - Addresses: 6 hex digits for the 68000 (24-bit), 4 for the Z80. Values: 2 hex digits for
   8-bit accesses, 4 for 16-bit. Upper-case hex; lower case is accepted when parsing.
+- A Z80 access's time is its cycle in the frame (3.58 MHz, from the frame's start). Off by
+  default; `nmd-hybrid --trace-z80-chips` keeps of the Z80 only its writes from `4000` up and
+  its reads of the chips, with their times, which are compared too: a Z80 program's C against
+  the original interpreted (`--z80-original`).
 - 32-bit accesses appear as two 16-bit lines, in bus order.
 - Read-modify-write and `CLR` appear as a read line followed by a write line.
 - Comment lines start with `#`. The engine emits `call`/`ret`/`jump` around routine

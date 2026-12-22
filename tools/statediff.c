@@ -5,7 +5,8 @@
  *
  *   --regs        comma-separated registers to compare (d0..d7, a0..a7, sr, ccr);
  *                 none by default, since C code need not keep values in them
- *   --ignore-ram  hex 24-bit range of 68000 RAM to skip (e.g. the stack)
+ *   --ignore-ram  hex 24-bit range of 68000 RAM to skip (e.g. the stack), or of the
+ *                 Z80's as the 68000 sees it (A00000-A01FFF)
  *   --no-latches  do not compare VDP / I/O / Z80 latches
  *
  * Exit status: 0 equal, 1 different, 2 error.

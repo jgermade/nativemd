@@ -12,6 +12,8 @@
  *   --line-wait START:END  a loop where the original code waits inside the frame (e.g. for
  *                 a mid-screen HINT): each pass yields a display line (wait_line)
  *   --input       pad script, one line per frame: "P1 [P2]" in hex (NMD_PAD_*)
+ *   --coverage FILE  the addresses of the instructions that ran as original code, as
+ *                 nmd-oracle's: what is left without C on this run's path
  *   --max-cycles  limit between two waits before giving up (default 50000000)
  *   --native      no oracle: the engine alone, an address without C is fatal
  *   --rom-writes  ignore (default; traced and reported at the end) or fatal
@@ -43,6 +45,7 @@
 #include "oracle/oracle.h"
 #include "png.h"
 #include "pack_load.h"
+#include "z80interp.h"
 
 /* --screenshot N:FILE: the picture presented at the end of frame N (1-based). */
 #define MAX_SHOTS 64
@@ -139,7 +142,7 @@ static void fatal_handler(const char *msg)
 
 int nmd_hybrid_main(int argc, char **argv, const nmd_game *game)
 {
-    const char *rom_path = NULL, *idle = NULL, *input = NULL, *trace_path = NULL, *state_out = NULL, *wav_path = NULL, *pack_dir = NULL;
+    const char *rom_path = NULL, *idle = NULL, *input = NULL, *trace_path = NULL, *state_out = NULL, *cov_path = NULL, *wav_path = NULL, *pack_dir = NULL;
     const char *state_in = NULL, *entry = NULL, *line_wait = NULL;
     int smoothing = 0;
     const char *syms[4];
@@ -147,6 +150,8 @@ int nmd_hybrid_main(int argc, char **argv, const nmd_game *game)
     uint64_t frames = 0, max_cycles = 0;
     bool native = false;                                /* --native: no oracle, missing C is fatal */
     bool no_c = false;                                  /* --no-c: no 68000 C (Z80 program and chips stay) */
+    bool z80_original = false;                          /* --z80-original: no Z80 C either, its program interpreted */
+    bool z80_reset = false;                             /* --z80-reset: with --state, its program from a reset */
     bool early = false;                                 /* --early-display (nativemd.h) */
     unsigned width = 0;                                 /* --width: a wide picture (nmd_config.width) */
     nmd_rom_writes rom_writes = NMD_ROM_WRITES_IGNORE;
@@ -165,6 +170,7 @@ int nmd_hybrid_main(int argc, char **argv, const nmd_game *game)
         else if (!strcmp(a, "--input") && v)      { input = v; i++; }
         else if (!strcmp(a, "--trace") && v)      { trace_path = v; i++; }
         else if (!strcmp(a, "--state-out") && v)  { state_out = v; i++; }
+        else if (!strcmp(a, "--coverage") && v)   { cov_path = v; i++; }
         else if (!strcmp(a, "--state") && v)      { state_in = v; i++; }
         else if (!strcmp(a, "--pc") && v)         { entry = v; i++; }
         else if (!strcmp(a, "--max-cycles") && v) { max_cycles = strtoull(v, NULL, 10); i++; }
@@ -172,6 +178,9 @@ int nmd_hybrid_main(int argc, char **argv, const nmd_game *game)
         else if (!strcmp(a, "--early-display"))  early = true;
         else if (!strcmp(a, "--width") && v)      { width = (unsigned)atoi(v); i++; }
         else if (!strcmp(a, "--no-c"))           no_c = true;
+        else if (!strcmp(a, "--z80-original"))   z80_original = true;
+        else if (!strcmp(a, "--z80-reset"))      z80_reset = true;
+        else if (!strcmp(a, "--trace-z80-chips")) nmd_trace_z80_chips(true);
         else if (!strcmp(a, "--wav") && v)        { wav_path = v; i++; }
         else if (!strcmp(a, "--frame-hashes") && v) {
             if (!(frame_hashes = fopen(v, "w"))) { perror(v); return 2; }
@@ -221,7 +230,7 @@ int nmd_hybrid_main(int argc, char **argv, const nmd_game *game)
         fprintf(stderr, "usage: nmd-hybrid ROM --frames N --idle START:END [--sym FILE] [--input FILE] "
                         "[--trace FILE] [--state-out FILE] [--max-cycles N] [--rom-writes ignore|fatal] "
                         "[--screenshot N:FILE.png]... [--region jp|us|eu] [--native] [--state FILE --pc ADDR] "
-                        "[--wav FILE] [--no-c] [--frame-hashes FILE] [--savestate-out N:FILE] [--savestate-in N:FILE] [--early-display] [--width N] [--mod NAME[=VALUE]]... [--pack DIR]\n");
+                        "[--wav FILE] [--no-c] [--z80-original] [--z80-reset] [--trace-z80-chips] [--frame-hashes FILE] [--savestate-out N:FILE] [--savestate-in N:FILE] [--early-display] [--width N] [--mod NAME[=VALUE]]... [--pack DIR]\n");
         return 2;
     }
 
@@ -258,13 +267,16 @@ int nmd_hybrid_main(int argc, char **argv, const nmd_game *game)
     if (wav_path && !nmd_null_host_wav_open(&host, &cfg.host, wav_path)) { perror(wav_path); return 2; }
     null_present = cfg.host.present_frame;
     cfg.host.present_frame = present;
-    nmd_game without_c;                                 /* --no-c: the reference run for the C */
+    nmd_game without_c = *game;                         /* --no-c, --z80-original: the reference runs for the C */
     if (no_c) {
-        without_c = *game;
         without_c.routines = NULL;
         without_c.routine_count = 0;
-        game = &without_c;
     }
+    if (z80_original) {
+        without_c.z80_routines = nmd_z80_original;
+        without_c.z80_routine_count = 1;
+    }
+    game = &without_c;
     if (no_c && native) { fprintf(stderr, "nmd-hybrid: --no-c and --native exclude each other\n"); return 2; }
     if (!nmd_init(&cfg, game, rom, rom_size)) return 2;
     if (pack_dir && !nmd_pack_load(pack_dir)) return 2;
@@ -297,8 +309,10 @@ int nmd_hybrid_main(int argc, char **argv, const nmd_game *game)
         if (!oracle_resolve(entry, &pc, NULL, NULL)) { fprintf(stderr, "nmd-hybrid: bad --pc '%s'\n", entry); return 2; }
         if (!nmd_state_load(state_in)) { perror(state_in); return 2; }
         nmd_set_entry(pc);
+        if (z80_reset) { m68k_wr16(0xA11200, 0); m68k_wr16(0xA11200, 0x0100); }
     }
     if (!native) oracle_install_hybrid(max_cycles);   /* --native: the engine alone */
+    if (cov_path) oracle_enable_coverage();
     do_savestates(0);                                   /* --savestate-in 0:FILE */
 
     FILE *trace = NULL;
@@ -309,6 +323,7 @@ int nmd_hybrid_main(int argc, char **argv, const nmd_game *game)
     nmd_trace_open(NULL);
     if (trace) fclose(trace);
     if (state_out && !nmd_state_save(state_out)) { perror(state_out); return 2; }
+    if (cov_path && !oracle_write_coverage(cov_path)) { perror(cov_path); return 2; }
     printf("%s: %llu frames, %zu routine(s) in C\n", game->name, (unsigned long long)done, game->routine_count);
     nmd_rom_writes_report(stdout, "nmd-hybrid");
     nmd_shutdown();

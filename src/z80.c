@@ -24,6 +24,10 @@ static bool      in_z80;       /* the Z80 coroutine is running */
 
 #define Z80_STACK_SIZE (256u * 1024u)
 #define Z80_POLL_CYCLES 64u     /* time a z80_wait_until poll takes */
+#define Z80_IRQ_CYCLES  228u    /* the interrupt line is held for a scanline */
+
+static unsigned  irq_left;     /* cycles the interrupt line stays held; 0: not raised */
+static bool      restored;     /* started by a restored state, not by a reset */
 
 void z80_reset_state(void)
 {
@@ -33,7 +37,17 @@ void z80_reset_state(void)
     memset(&Z80, 0, sizeof Z80);
     Z.reset = true;  /* the Z80 starts held in reset */
     Z.restart = true;
+    irq_left = 0;
+    restored = false;
 }
+
+void z80_state_restored(void)
+{
+    Z.restart = true;                             /* its program starts over at 0000 */
+    restored = true;
+}
+
+bool z80_restored(void) { return restored; }
 
 /* Master clocks into the frame for a Z80 access; -1 (no clock) for the 68000's. */
 static int32_t z80_now(void)
@@ -128,7 +142,7 @@ void z80_ctrl_wr16(uint32_t addr, uint16_t v)
     }
     else {
         Z.reset = !bit;                         /* write 0 = assert reset */
-        if (Z.reset) Z.restart = true;
+        if (Z.reset) { Z.restart = true; restored = false; }
     }
 }
 
@@ -195,17 +209,13 @@ static void z80_entry(void)
 }
 
 /*
- * Back to the scheduler until the next frame, resuming at `clock`; there, first, the
- * interrupt raised at the frame's start, if enabled.
+ * The interrupt raised at the frame's start, once the program has it enabled: the line is
+ * held for a scanline, so a short stretch with it disabled (a sample's write) only delays it.
  */
-static void yield_frame(uint32_t clock)
+static void take_interrupt(void)
 {
-    Z.clock = sound_frame_clocks();               /* the rest of this frame has passed */
-    in_z80 = false;
-    coro_yield(z80_coro);
-    in_z80 = true;
-    Z.clock = sound_z80_advance(0, clock);            /* the 68000's holds of this frame */
-    if (Z80.iff1 && Z80.im == 1) {
+    while (irq_left && Z80.iff1 && Z80.im == 1) {
+        irq_left = 0;
         z80_regs saved = Z80;
         Z80.iff1 = Z80.iff2 = false;
         bool polling = nmd_trace_poll_active_bus(NMD_TRACE_Z80);
@@ -217,12 +227,25 @@ static void yield_frame(uint32_t clock)
     }
 }
 
+/* Back to the scheduler until the next frame, resuming at `clock`, the interrupt raised. */
+static void yield_frame(uint32_t clock)
+{
+    Z.clock = sound_frame_clocks();               /* the rest of this frame has passed */
+    in_z80 = false;
+    coro_yield(z80_coro);
+    in_z80 = true;
+    Z.clock = sound_z80_advance(0, clock);            /* the 68000's holds of this frame */
+    irq_left = Z80_IRQ_CYCLES;
+}
+
 void z80_delay(unsigned cycles)
 {
     if (!in_z80) nmd_fatal("z80_delay called outside the Z80 program");
     uint32_t frame = sound_frame_clocks();
+    irq_left = irq_left > cycles ? irq_left - cycles : 0;
     Z.clock = sound_z80_advance(Z.clock, cycles * 15u);
     while (Z.clock >= frame) yield_frame(Z.clock - frame);
+    take_interrupt();
 }
 
 unsigned z80_cycles(void) { return Z.clock / 15u; }
@@ -239,6 +262,7 @@ void z80_wait_vblank(void)
 {
     if (!in_z80) nmd_fatal("z80_wait_vblank called outside the Z80 program");
     yield_frame(0);
+    take_interrupt();
 }
 
 void z80_call_routine(uint16_t addr)
@@ -275,6 +299,7 @@ void z80_run_frame(void)
         if (!z80_coro) nmd_fatal("out of memory creating the Z80 coroutine");
         Z.restart = false;
         Z.clock = 0;
+        irq_left = restored ? Z80_IRQ_CYCLES : 0;     /* a state is of a frame's start, its interrupt due */
     }
     if (Z.busreq) return;                         /* held for the whole frame */
     Z.clock = sound_z80_advance(Z.clock, 0);

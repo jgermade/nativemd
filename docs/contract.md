@@ -81,7 +81,9 @@ repository ships ROMs or game assets.
   `abi_` wrappers that read arguments from `M68K` and write results back.
 - Every address reachable indirectly (exception vectors, jump tables, pointers in data) has
   an entry in the game's routine table (`nmd_game.routines`). `call_routine(addr)` and
-  `jump_routine(addr)` dispatch through it.
+  `jump_routine(addr)` dispatch through it. An address with no entry where the ROM has only
+  a jump (`jmp (xxx).l`, `jmp (xxx).w`, `bra`: an assembler's jump islands) stands for the
+  routine at its end.
 - **A missing address is a fatal error, never a silent fallback.** The only exception is
   explicit: a harness may register a missing-routine handler
   (`nmd_set_missing_routine_handler`), which is how hybrid execution runs routines that
@@ -169,8 +171,22 @@ bus through the serial bank register.
 - **Time.** Z80 code takes no time except what it declares: `z80_delay(cycles)` (the
   original's instruction cycles where timing is heard: a sample loop's period),
   `z80_wait_until` (polling, time passing), `z80_wait_vblank` (to the next frame's start,
-  where the interrupt is taken first if IFF1 is set in IM 1). The 68000's writes to Z80 RAM
-  are seen by the Z80 as made at the start of the frame.
+  where the interrupt is taken first if IFF1 is set in IM 1). The interrupt line is held for
+  a scanline (228 cycles): a program that has it disabled when it is raised (a sample's two
+  writes) takes it once it enables it, if it does so in that time. The 68000's writes to Z80
+  RAM are seen by the Z80 as made at the start of the frame.
+- **Restored states.** A state holds the Z80's RAM and the chips, not its registers or its
+  place: the program starts over at `0000`, where `z80_restored()` tells it from a reset (a
+  driver that keeps its tracks in RAM goes on with them).
+- **The original program as the reference.** `nmd-hybrid --z80-original` and `nmd-oracle
+  --z80-original` interpret the program the 68000 left in Z80 RAM (`harness/z80interp.c`),
+  through the same calls as the C, every instruction with its cycles: the two runs' chip
+  writes can be compared, with their times (`--trace FILE --trace-z80-chips`). A run that starts from a
+  state adds `--z80-reset`, for both programs to start from a reset (the original knows no
+  other start). A frame's end leaves the interpreted program between any two instructions, and
+  the 68000's frame then runs with no Z80 time: a 68000 loop that waits for a flag the program
+  lowers a moment later never ends (Sonic 1's `zDAC_Status`). Its C can lower it with no time in
+  between; the original is compared alone, from a script that writes its RAM.
 - **The chips.** YM2612 (ymfm's synthesis) and SN76489 PSG. Writes reach them in time order:
   the 68000's at the start of the frame, one YM sample (1008 master clocks) apart in program
   order (no elapsed time of its own, but a key off and a key on still reach the chip as two

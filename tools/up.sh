@@ -5,8 +5,8 @@
 # Usage: tools/up.sh [GAME] [VERSION]   (make up.GAME INTERNAL=VERSION; make up = up.sonic1)
 #   GAME     sonic1 (default): the Sonic 1 client (s1-play: its C, the rest original code);
 #            sonic2: the ROM rebuilt by the client's sonic2/scripts/build_rom.sh, played by
-#            its s2-play once it has one, until then by nmd-play (all original code on the
-#            oracle CPU, this engine's hardware; no sound yet: the Z80 driver needs C)
+#            its s2-play (an old client without it: by nmd-play, all original code on the
+#            oracle CPU, this engine's hardware, no sound)
 #   VERSION  auto (default: the branch this nativemd checkout is on when nativemd-internal
 #            has one of that name, else main) | main | latest (highest vX.Y.Z tag) |
 #            vX.Y.Z | same (the branch this nativemd checkout is on) | any other branch
