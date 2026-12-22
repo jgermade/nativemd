@@ -4,7 +4,7 @@
 #   make build                   the engine, tools and tests into $(BUILD)
 #   make test                    build, then run the tests
 #   make up.sonic1 [INTERNAL=VERSION]  play the Sonic 1 client built against this checkout (make up: the same)
-#   make up.sonic2 [INTERNAL=VERSION]  play Sonic 2 (its ROM rebuilt by the client; original code until it has C)
+#   make up.sonic2 [INTERNAL=VERSION]  play Sonic 2 (its ROM rebuilt by the client)
 #                                (VERSION: auto (default: this branch if nativemd-internal has it, else main),
 #                                 main, latest, vX.Y.Z, same = this branch, or a branch name;
 #                                 git:VERSION clones / fetches over SSH, e.g. INTERNAL=git:same;
