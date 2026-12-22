@@ -21,6 +21,13 @@ typedef enum nmd_trace_bus {
 void nmd_trace_open(FILE *f);
 bool nmd_trace_enabled(void);
 
+/*
+ * With true, only what the Z80 does to the machine is traced of its accesses (its writes
+ * from 4000 up and its reads of the chips, 4000-7FFF), each with its time: " @N", Z80 cycles
+ * since the frame's start. What a Z80 program and its C must have in common.
+ */
+void nmd_trace_z80_chips(bool on);
+
 /* Low-level emitters used by the engine; exposed for the harness. */
 void nmd_trace_access(nmd_trace_bus bus, bool write, unsigned bits,
                       uint32_t addr, uint32_t value);
@@ -43,6 +50,7 @@ typedef struct nmd_trace_line {
     unsigned      bits;  /* 8 or 16 */
     uint32_t      addr;
     uint32_t      value;
+    uint32_t      time;  /* of a Z80 access traced with nmd_trace_z80_chips; 0 without */
 } nmd_trace_line;
 
 /*

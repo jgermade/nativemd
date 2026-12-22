@@ -180,6 +180,7 @@ int nmd_hybrid_main(int argc, char **argv, const nmd_game *game)
         else if (!strcmp(a, "--no-c"))           no_c = true;
         else if (!strcmp(a, "--z80-original"))   z80_original = true;
         else if (!strcmp(a, "--z80-reset"))      z80_reset = true;
+        else if (!strcmp(a, "--trace-z80-chips")) nmd_trace_z80_chips(true);
         else if (!strcmp(a, "--wav") && v)        { wav_path = v; i++; }
         else if (!strcmp(a, "--frame-hashes") && v) {
             if (!(frame_hashes = fopen(v, "w"))) { perror(v); return 2; }
@@ -229,7 +230,7 @@ int nmd_hybrid_main(int argc, char **argv, const nmd_game *game)
         fprintf(stderr, "usage: nmd-hybrid ROM --frames N --idle START:END [--sym FILE] [--input FILE] "
                         "[--trace FILE] [--state-out FILE] [--max-cycles N] [--rom-writes ignore|fatal] "
                         "[--screenshot N:FILE.png]... [--region jp|us|eu] [--native] [--state FILE --pc ADDR] "
-                        "[--wav FILE] [--no-c] [--z80-original] [--z80-reset] [--frame-hashes FILE] [--savestate-out N:FILE] [--savestate-in N:FILE] [--early-display] [--width N] [--mod NAME[=VALUE]]... [--pack DIR]\n");
+                        "[--wav FILE] [--no-c] [--z80-original] [--z80-reset] [--trace-z80-chips] [--frame-hashes FILE] [--savestate-out N:FILE] [--savestate-in N:FILE] [--early-display] [--width N] [--mod NAME[=VALUE]]... [--pack DIR]\n");
         return 2;
     }
 

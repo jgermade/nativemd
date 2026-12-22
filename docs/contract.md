@@ -179,7 +179,7 @@ bus through the serial bank register.
 - **The original program as the reference.** `nmd-hybrid --z80-original` and `nmd-oracle
   --z80-original` interpret the program the 68000 left in Z80 RAM (`harness/z80interp.c`),
   through the same calls as the C, every instruction with its cycles: the two runs' chip
-  writes can be compared (`--trace`, the lines starting with `Z`). A run that starts from a
+  writes can be compared, with their times (`--trace FILE --trace-z80-chips`). A run that starts from a
   state adds `--z80-reset`, for both programs to start from a reset (the original knows no
   other start).
 - **The chips.** YM2612 (ymfm's synthesis) and SN76489 PSG. Writes reach them in time order:

@@ -221,6 +221,8 @@ static void test_trace(void)
           l.addr == 0xFF1234 && l.value == 0x0A3C, "parse R16");
     CHECK(nmd_trace_parse("ZW8 4000 <- 2B\n", &l) == 1 && l.bus == NMD_TRACE_Z80 && l.write &&
           l.addr == 0x4000 && l.value == 0x2B, "parse ZW8");
+    CHECK(l.time == 0 && nmd_trace_parse("ZW8 4000 <- 2B @59735\n", &l) == 1 && l.value == 0x2B && l.time == 59735, "Z80 time");
+    CHECK(nmd_trace_parse("W8 FF1234 <- 2B @5", &l) == -1 && nmd_trace_parse("ZW8 4000 <- 2B @", &l) == -1, "no time");
     CHECK(nmd_trace_parse("# call 000200 Main", &l) == 0, "comment");
     CHECK(nmd_trace_parse("R16 FF1234 <- 0A3C", &l) == -1, "wrong arrow");
     CHECK(nmd_trace_parse("R16 FF123 -> 0A3C", &l) == -1, "short address");

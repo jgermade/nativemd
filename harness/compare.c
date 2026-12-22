@@ -149,7 +149,8 @@ int nmd_trace_compare(FILE *ef, const char *en, FILE *af, const char *an, unsign
             break;
         }
         bool same = ka == 1 && kb == 1 && la.bus == lb.bus && la.write == lb.write &&
-                    la.bits == lb.bits && la.addr == lb.addr && la.value == lb.value;
+                    la.bits == lb.bits && la.addr == lb.addr && la.value == lb.value &&
+                    la.time == lb.time;
         if (!same) {
             if (report) {
                 fprintf(report, "traces diverge at access %lu\n", n + 1);

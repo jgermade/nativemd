@@ -28,6 +28,9 @@ void nmd_trace_poll_end(void)    { nmd_trace_poll_end_bus(NMD_TRACE_M68K); }
 void nmd_trace_open(FILE *f) { trace_file = f; }
 bool nmd_trace_enabled(void) { return trace_file != NULL; }
 
+static bool z80_chips;
+void nmd_trace_z80_chips(bool on) { z80_chips = on; }
+
 static uint32_t c_stack_top;
 void     nmd_trace_set_c_stack(uint32_t top) { c_stack_top = top & 0xFFFFFF; }
 uint32_t nmd_trace_c_stack(void) { return c_stack_top; }
@@ -35,6 +38,7 @@ uint32_t nmd_trace_c_stack(void) { return c_stack_top; }
 void nmd_trace_access(nmd_trace_bus bus, bool write, unsigned bits, uint32_t addr, uint32_t value)
 {
     if (!trace_file) return;
+    if (z80_chips && bus == NMD_TRACE_Z80 && (addr < 0x4000 || (addr >= 0x8000 && !write))) return;
     unsigned b = bus == NMD_TRACE_Z80 ? 1u : 0u;
     if (poll_active[b] && !write) {
         nmd_trace_line *l = &poll_last[b];
@@ -47,9 +51,12 @@ void nmd_trace_access(nmd_trace_bus bus, bool write, unsigned bits, uint32_t add
     }
     const char *prefix = bus == NMD_TRACE_Z80 ? "Z" : "";
     const char *arrow  = write ? "<-" : "->";
-    if (bus == NMD_TRACE_Z80)
-        fprintf(trace_file, "%s%c%u %04X %s %02X\n", prefix, write ? 'W' : 'R', bits,
+    if (bus == NMD_TRACE_Z80) {
+        fprintf(trace_file, "%s%c%u %04X %s %02X", prefix, write ? 'W' : 'R', bits,
                 addr & 0xFFFF, arrow, value & 0xFF);
+        if (z80_chips) fprintf(trace_file, " @%u", z80_cycles());
+        fputc('\n', trace_file);
+    }
     else if (bits == 8)
         fprintf(trace_file, "%c8 %06X %s %02X\n", write ? 'W' : 'R', addr & 0xFFFFFF, arrow, value & 0xFF);
     else
@@ -103,6 +110,12 @@ int nmd_trace_parse(const char *line, nmd_trace_line *out)
     if (strncmp(p, out->write ? " <- " : " -> ", 4) != 0) return -1;
     p += 4;
     if (parse_hex(&p, out->bits / 4, &out->value)) return -1;
+    if (out->bus == NMD_TRACE_Z80 && p[0] == ' ' && p[1] == '@') {
+        char *end;
+        if (!isdigit((unsigned char)p[2])) return -1;
+        out->time = (uint32_t)strtoul(p + 2, &end, 10);
+        p = end;
+    }
     while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
     return *p == '\0' ? 1 : -1;
 }
