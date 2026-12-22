@@ -60,6 +60,7 @@ objects over the wider view.
 | Mod | Hooks (where in the client) | Notes |
 |---|---|---|
 | `input-early` | V-INT's ReadJoypads moved to when WaitForVint returns | as Sonic 1's; off by default, also in s2-play; check: `sonic2/scripts/input_early.sh` |
+| `widescreen` | the planes' strips and first rows (`draw.c`, `levelsetup.c`, `titlecardart.c`), BuildSprites' culling and the water's surface (`sprites.c`), the rings' window, the HUD, the players' sides (LevelBound); width, blanking and the redraw when it changes: `mods.c`, before V-INT's end | `--width 336-424`, `--mod width=auto`, `wide-ends=black`, `wide-hud=view`; off by default, also in s2-play. No camera or object loading change. Title, menus, special stage and ending between black sides; two players at 320. What waits until it is on screen starts sooner. Check: `sonic2/scripts/widescreen.sh` |
 
 ## Checks
 
