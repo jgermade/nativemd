@@ -175,7 +175,8 @@ options in `nmd_game.options` (`nmd_option`, cart.h: name, label, value labels, 
 a note); the engine only carries them. `nmd_set_width` / `nmd_set_early_display` change
 those settings between frames.
 
-- Desktop host (`host/sdl`): Esc (a controller's Back) opens the menu; the game holds, the
+- Desktop host (`host/sdl`): Esc (a controller's Back) opens the menu, on any screen (Start only
+  where the game allows it, `menu_allowed`); the game holds, the
   picture dimmed behind. Video: window size, fullscreen, VSync, frame delay, early display,
   statistics (the HUD, also Caps Lock); Game: the game's options; Continue, Quit. Up /
   Down, Left / Right (Enter / A: next value), Esc / B / Back closes; buttons held when it
