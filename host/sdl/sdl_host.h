@@ -51,6 +51,8 @@ void     nmd_sdl_set_status_image(nmd_sdl *s, bool (*status_image)(uint32_t *arg
  * menu); after nmd_sdl_set_options, which takes the values then in use for the defaults. */
 void     nmd_sdl_set_window_defaults(nmd_sdl *s, int scale, bool fullscreen, bool vsync, bool early_display);
 bool     nmd_sdl_quit_requested(const nmd_sdl *s);
+/* Whether the menu was opened and closed since the last call (its options may have changed). */
+bool     nmd_sdl_take_menu_closed(nmd_sdl *s);
 /* Settings kept between runs: keys "scale", "fullscreen", "vsync", "frame-delay",
  * "statistics", "slot" (nmd_sdl_setting_key(0..), NULL past the last), values as integers. */
 const char *nmd_sdl_setting_key(int i);

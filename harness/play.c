@@ -7,6 +7,9 @@
 #include "pack_load.h"
 #include "oracle/oracle.h"
 #include "sdl/sdl_host.h"
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
 
 /*
  * The options file (docs/harness.md, "Playing"): ROM-without-extension.options, text lines
@@ -122,7 +125,7 @@ static const char *default_value(const char *key)
     return NULL;
 }
 
-int nmd_play_main(int argc, char **argv, const nmd_game *game, const char *default_idle)
+static int play(int argc, char **argv, const nmd_game *game, const char *default_idle)
 {
     const char *pack_dir = NULL, *rom_path = NULL, *idle = default_idle, *syms[4], *line_wait = NULL;
     int nsyms = 0, scale = 3;
@@ -266,11 +269,24 @@ int nmd_play_main(int argc, char **argv, const nmd_game *game, const char *defau
             game->name, game->routine_count, native ? "the engine alone" : "the rest as original code", region, overseas ? "overseas" : "domestic",
             video == NMD_VIDEO_PAL ? "50" : "60", early ? "early" : "late (contract order)");
 
-    while (!nmd_sdl_quit_requested(sdl) && !nmd_game_finished() && (!frames || nmd_frame_count() < frames))
+    while (!nmd_sdl_quit_requested(sdl) && !nmd_game_finished() && (!frames || nmd_frame_count() < frames)) {
         nmd_run_frames(1);
+#ifdef __EMSCRIPTEN__                /* a page is closed without an exit: saved when the menu closes */
+        if (nmd_sdl_take_menu_closed(sdl)) options_write(options_path, game, sdl);
+#endif
+    }
     options_write(options_path, game, sdl);
     nmd_shutdown();
     nmd_sdl_close(sdl);
     free(rom);
     return 0;
+}
+
+int nmd_play_main(int argc, char **argv, const nmd_game *game, const char *default_idle)
+{
+    int rc = play(argc, argv, game, default_idle);
+#ifdef __EMSCRIPTEN__                /* main was suspended: its caller, the page, is long gone */
+    emscripten_force_exit(rc);
+#endif
+    return rc;
 }
