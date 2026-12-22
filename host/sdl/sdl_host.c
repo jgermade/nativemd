@@ -2286,6 +2286,14 @@ void nmd_sdl_set_options(nmd_sdl *s, const nmd_option *options, size_t count)
     for (int i = 0; i < s->option_count; i++) s->opt_def[i] = options[i].get ? options[i].get() : 0;
 }
 
+void nmd_sdl_set_window_defaults(nmd_sdl *s, int scale, bool fullscreen, bool vsync, bool early_display)
+{
+    s->def_scale = scale;
+    s->def_fullscreen = fullscreen;
+    s->def_vsync = vsync;
+    s->def_early = early_display;
+}
+
 void nmd_sdl_set_place(nmd_sdl *s, void (*place)(char *out, size_t size)) { s->place = place; }
 void nmd_sdl_set_counters(nmd_sdl *s, int (*counters)(nmd_counter *out, int max)) { s->counters = counters; }
 void nmd_sdl_set_boxes(nmd_sdl *s, int (*boxes)(nmd_box *out, int max)) { s->boxes = boxes; }

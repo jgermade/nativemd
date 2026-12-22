@@ -112,6 +112,16 @@ static void fatal_handler(const char *msg)
     exit(3);
 }
 
+static const char *const *defaults;                     /* nmd_play_set_defaults */
+void nmd_play_set_defaults(const char *const *settings) { defaults = settings; }
+static const char *default_value(const char *key)
+{
+    size_t n = strlen(key);
+    for (int i = 0; defaults && defaults[i]; i++)
+        if (!strncmp(defaults[i], key, n) && defaults[i][n] == '=') return defaults[i] + n + 1;
+    return NULL;
+}
+
 int nmd_play_main(int argc, char **argv, const nmd_game *game, const char *default_idle)
 {
     const char *pack_dir = NULL, *rom_path = NULL, *idle = default_idle, *syms[4], *line_wait = NULL;
@@ -134,6 +144,7 @@ int nmd_play_main(int argc, char **argv, const nmd_game *game, const char *defau
         }
         else if (!strcmp(a, "--scale") && v)      { scale = atoi(v); scale_given = true; i++; }
         else if (!strcmp(a, "--fullscreen"))      { fullscreen = true; fullscreen_given = true; }
+        else if (!strcmp(a, "--windowed"))        { fullscreen = false; fullscreen_given = true; }
         else if (!strcmp(a, "--pal"))             region = "eu";
         else if (!strcmp(a, "--region") && v)     { region = v; i++; }
         else if (!strcmp(a, "--no-vsync"))        { vsync = false; vsync_given = true; }
@@ -152,7 +163,7 @@ int nmd_play_main(int argc, char **argv, const nmd_game *game, const char *defau
     else if (!strcmp(region, "eu")) { overseas = true;  video = NMD_VIDEO_PAL; }    /* 50 Hz */
     else rom_path = NULL;
     if (!rom_path || !idle) {
-        fprintf(stderr, "usage: %s ROM [--region jp|us|eu] [--pal] [--no-vsync] [--scale N] [--fullscreen] "
+        fprintf(stderr, "usage: %s ROM [--region jp|us|eu] [--pal] [--no-vsync] [--scale N] [--fullscreen|--windowed] "
                         "[--idle START:END] [--line-wait START:END] [--sym FILE] [--frames N] [--max-cycles N] [--native] [--late-display] [--width N] [--mod NAME[=VALUE]]...\n"
                         "  --region  jp (60 Hz, Japan), us (60 Hz, default), eu (50 Hz; --pal)\n"
                         "keys: arrows, A/S/D = A/B/C, Z/X/C = X/Y/Z, Enter = Start (two players: R/D/F/G, Q/A/Z, W/S/X, 1 and arrows, J/K/L, U/I/O, Enter), P = pause, "
@@ -176,6 +187,11 @@ int nmd_play_main(int argc, char **argv, const nmd_game *game, const char *defau
     snprintf(options_path, sizeof options_path, "%s.options", base);
     options_read(options_path);
     const char *sv;
+    if (!scale_given && (sv = default_value("scale"))) scale = atoi(sv);
+    if (!fullscreen_given && (sv = default_value("fullscreen"))) fullscreen = atoi(sv) != 0;
+    if (!vsync_given && (sv = default_value("vsync"))) vsync = atoi(sv) != 0;
+    int def_scale = scale;
+    bool def_fullscreen = fullscreen, def_vsync = vsync, def_early = early;
     if (!scale_given && (sv = saved_value("host.scale"))) scale = atoi(sv);
     if (!fullscreen_given && (sv = saved_value("host.fullscreen"))) fullscreen = atoi(sv) != 0;
     if (!vsync_given && (sv = saved_value("host.vsync"))) vsync = atoi(sv) != 0;
@@ -199,7 +215,13 @@ int nmd_play_main(int argc, char **argv, const nmd_game *game, const char *defau
                        .width = (unsigned)width };
     if (!nmd_init(&cfg, game, rom, rom_size)) return 2;
     if (pack_dir && !nmd_pack_load(pack_dir)) return 2;
+    for (int i = 0; nmd_sdl_setting_key(i); i++) {      /* the game's defaults for the rest */
+        const char *k = nmd_sdl_setting_key(i);
+        if (!strcmp(k, "scale") || !strcmp(k, "fullscreen") || !strcmp(k, "vsync")) continue;
+        if ((sv = default_value(k))) nmd_sdl_apply_setting(sdl, k, sv);
+    }
     nmd_sdl_set_options(sdl, game->options, game->option_count);
+    nmd_sdl_set_window_defaults(sdl, def_scale, def_fullscreen, def_vsync, def_early);
     if (game->resume) nmd_sdl_set_savestates(sdl, base);   /* savestates next to the ROM */
     nmd_sdl_set_place(sdl, game->place);
     nmd_sdl_set_place_image(sdl, game->place_image);
