@@ -141,6 +141,8 @@ struct nmd_sdl {
     /* The menu's places for the mouse, as last drawn (menu_hit): the later ones on top. */
     struct { SDL_FRect at; int what, item; } hit[80];
     int                 hits;
+    SDL_Cursor         *hand;                /* the pointer over what a click does something on */
+    bool                hand_on;
     float               wheel;               /* turned, less than an item yet */
     const nmd_option   *options;             /* the game's (nmd_sdl_set_options) */
     int                 option_count;
@@ -1421,6 +1423,32 @@ static void draw_menu(nmd_sdl *s)
     SDL_RenderSetLogicalSize(r, s->tex_w > 320 ? s->tex_w : 320, s->tex_h);
 }
 
+/* The place of the menu under the mouse, or -1 */
+static int menu_under(const nmd_sdl *s)
+{
+    int mx, my, ww, wh, ow, oh;                         /* not an event's: rounded to the console's pixels */
+    SDL_GetMouseState(&mx, &my);
+    SDL_GetWindowSize(s->window, &ww, &wh);
+    if (ww <= 0 || wh <= 0 || SDL_GetRendererOutputSize(s->renderer, &ow, &oh) != 0) return -1;
+    float x = ((float)mx + 0.5f) * (float)ow / (float)ww, y = ((float)my + 0.5f) * (float)oh / (float)wh;
+    int h = s->hits - 1;
+    while (h >= 0 && !(x >= s->hit[h].at.x && x < s->hit[h].at.x + s->hit[h].at.w &&
+                       y >= s->hit[h].at.y && y < s->hit[h].at.y + s->hit[h].at.h)) h--;
+    return h;
+}
+/* The pointer: a hand over what can be clicked (of a slot's question, its keys), else the arrow */
+static void menu_pointer(nmd_sdl *s)
+{
+    bool on = false;
+    if (s->menu_open && !s->bar_live) {
+        int h = menu_under(s);
+        on = h >= 0 && (!s->confirm || s->hit[h].what == 'k');
+    }
+    if (on == s->hand_on) return;
+    s->hand_on = on;
+    if (!s->hand) s->hand = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_HAND);
+    if (s->hand) SDL_SetCursor(on ? s->hand : SDL_GetDefaultCursor());
+}
 /* The mouse on the menu: over an item (or a slot) it is the selected one; a click is Enter on it,
  * an arrow left or right, a key of the bottom line that key; the right button goes back. A slot's
  * question is answered by its keys only: a click anywhere else leaves it. */
@@ -1429,14 +1457,7 @@ static void menu_mouse(nmd_sdl *s, int button)          /* 0: moved */
     if (s->bar_live) { if (button) menu_key(s, 's'); return; }   /* the game runs: pause */
     if (button == SDL_BUTTON_RIGHT) { menu_key(s, 'e'); return; }
     if (button && button != SDL_BUTTON_LEFT) return;
-    int mx, my, ww, wh, ow, oh;                         /* not the event's: rounded to the console's pixels */
-    SDL_GetMouseState(&mx, &my);
-    SDL_GetWindowSize(s->window, &ww, &wh);
-    if (ww <= 0 || wh <= 0 || SDL_GetRendererOutputSize(s->renderer, &ow, &oh) != 0) return;
-    float x = ((float)mx + 0.5f) * (float)ow / (float)ww, y = ((float)my + 0.5f) * (float)oh / (float)wh;
-    int h = s->hits - 1;
-    while (h >= 0 && !(x >= s->hit[h].at.x && x < s->hit[h].at.x + s->hit[h].at.w &&
-                       y >= s->hit[h].at.y && y < s->hit[h].at.y + s->hit[h].at.h)) h--;
+    int h = menu_under(s);
     int what = h >= 0 ? s->hit[h].what : -1, item = h >= 0 ? s->hit[h].item : -1;
     if (what == 'k') {
         if (button) menu_key(s, item);
@@ -1895,6 +1916,7 @@ static void pace(nmd_sdl *s, const uint32_t *argb, int width, int height)
     }
     draw(s, argb, width, height);
     handle_events(s);
+    menu_pointer(s);
     if (s->bar_live) {                                  /* the bar while the game runs: */
         if (!menu_allowed(s)) menu_close(s);            /* a screen without the menu: gone */
         else read_status(s);                            /* the status as it is now */
@@ -1908,7 +1930,9 @@ static void pace(nmd_sdl *s, const uint32_t *argb, int width, int height)
             argb = nmd_framebuffer(&width, &height);
         }
         draw(s, argb, width, height);
+        menu_pointer(s);
     }
+    menu_pointer(s);
     if (!s->menu_open) {                                /* the menu closed: the HUD drawn again */
         nmd_set_overlay_hidden(false);
         nmd_set_status_hidden(false);
@@ -2321,6 +2345,7 @@ void nmd_sdl_close(nmd_sdl *s)
     free(s->abuf);
     hud_font_free(s->font);
     if (s->texture) SDL_DestroyTexture(s->texture);
+    if (s->hand) SDL_FreeCursor(s->hand);
     if (s->renderer) SDL_DestroyRenderer(s->renderer);
     if (s->window) SDL_DestroyWindow(s->window);
     free(s);

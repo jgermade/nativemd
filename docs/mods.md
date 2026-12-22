@@ -64,6 +64,7 @@ objects over the wider view.
 | `shield`, `waterfalls`, `bushes` | `seethrough.c` (the art pack's entries, set at V-INT); BuildSprites for the shield (`sprites.c`) | `--mod shield=1-4`: the outer ring and the pulsing core, which the game shows in turns, both every frame at an alpha (soft, normal, strong, smooth pulse: half steps between its five bands). `--mod waterfalls`, `waterfalls=filled`: Emerald Hill's (sprites) and Aquatic Ruin's (plane A). `--mod bushes`: Emerald Hill's and Hill Top's round bushes (plane A), their 2x2 checkerboard drawn instead as a see-through cloud of tufts (true colour, from the palette, made again when it changes). Off by default, also in s2-play; two players: no shield mod. Check: `sonic2/scripts/see_through.sh` |
 | `walls` | BuildSprites tells the player's and the shield's sprites (`sprites.c`); the engine's `nmd_set_sprites_behind` | behind a wall that covers the player but for a few lines, his shoes and the shield's edge came out on the wall's other side. Cut there, column by column; not by thin or narrow fronts (grass, flowers, posts), nor once he is 6 lines past it. One player. Check: `see_through.sh` |
 | `springs` | `seethrough.c` | the caps of the up, sideways and diagonal springs (red, yellow) in smooth shades, as Sonic 1's; not Oil Ocean's green ones. Check: `see_through.sh` |
+| `fixbugs` | `bgscroll.c` (SwScrl_EHZ) | the original's own errors; so far one: Emerald Hill's scroll covers 222 of the 224 lines, the last two showed other blocks. As Knuckles in Sonic 2 fixes it; it writes the scroll buffer. Check: `widescreen.sh` compares the 224 lines with it |
 | `two-player` | `mods.c` (at V-INT; the engine's `nmd_set_interlace`) | `--mod two-player`: the interlaced two-player screens with their 448 lines at once, not one field; `two-player=sides`: in a level, the two views side by side at their own proportions (320 x 216 each); `two-player=off`: one field. s2-play starts with all the lines, the other tools with one field. Check: `sonic2/scripts/two_player.sh` |
 
 ## Checks
@@ -183,7 +184,8 @@ those settings between frames.
   picture dimmed behind. Video: window size, fullscreen, VSync, frame delay, early display,
   statistics (the HUD, also Caps Lock); Game: the game's options; Continue, Quit. Up /
   Down, Left / Right (Enter / A: next value), Esc / B / Back closes; buttons held when it
-  closes reach the game only after a release. The mouse too: the item under it is selected; a
+  closes reach the game only after a release. The mouse too (a hand over what can be
+  clicked): the item under it is selected; a
   click is Enter on it, or its arrow, or a key of the bottom line; the right button goes back, the
   wheel steps; a slot's question is answered with its keys only. A new picture width keeps the window's scale.
 - Headless runs: `--set NAME=VALUE@N` sets an option after frame N, as the menu would
