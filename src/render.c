@@ -258,9 +258,10 @@ static bool st_tile(unsigned tile)
 }
 
 /* ---- Sprites that stay behind a wall (nmd_set_sprites_behind; not state) ------------------ */
-#define BEHIND_REACH 40                                 /* pixels around the centre */
+#define BEHIND_REACH 40                                 /* lines above and below the centre */
+#define BEHIND_SIDES 64                                 /* columns: a wall's edge at the effect's still has its width */
 static struct { int first, count, x, y, top, bottom; } behind;
-static int16_t behind_from[2 * BEHIND_REACH], behind_to[2 * BEHIND_REACH];     /* the lines shown, by column */
+static int16_t behind_from[2 * BEHIND_SIDES], behind_to[2 * BEHIND_SIDES];     /* the lines shown, by column */
 static bool behind_ready;                               /* made for this frame */
 void nmd_set_sprites_behind(int first, int count, int x, int y, int top, int bottom)
 {
@@ -270,22 +271,22 @@ void nmd_set_sprites_behind(int first, int count, int x, int y, int top, int bot
 }
 static void behind_find(unsigned width)
 {
-    static bool front[2 * BEHIND_REACH][2 * BEHIND_REACH];     /* column, line */
+    static bool front[2 * BEHIND_SIDES][2 * BEHIND_REACH];     /* column, line */
     static px a[NMD_FB_WIDTH];
-    int left = behind.x + (int)wide_off(width) - BEHIND_REACH, over = behind.y - BEHIND_REACH;
+    int left = behind.x + (int)wide_off(width) - BEHIND_SIDES, over = behind.y - BEHIND_REACH;
     bool packed = line_packed;                          /* draw_plane's mark is the line's being drawn */
     behind_ready = true;
     for (int j = 0; j < 2 * BEHIND_REACH; j++) {
         int y = over + j;
         bool in = y >= 0 && y < (int)vdp_active_lines();
         if (in) draw_plane((unsigned)y, 0, a, width);
-        for (int i = 0; i < 2 * BEHIND_REACH; i++) {
+        for (int i = 0; i < 2 * BEHIND_SIDES; i++) {
             int x = left + i;
             front[i][j] = in && x >= 0 && x < (int)width && a[x].col && a[x].pri && !a[x].tr;
         }
     }
     line_packed = packed;
-    for (int i = 0; i < 2 * BEHIND_REACH; i++) {
+    for (int i = 0; i < 2 * BEHIND_SIDES; i++) {
         behind_from[i] = -32768;
         behind_to[i] = 32767;
         for (int side = 0; side < 2; side++) {          /* down from the centre, then up */
@@ -293,7 +294,7 @@ static void behind_find(unsigned width)
             for (int d = 0; d < BEHIND_REACH - 1;) {
                 int run = 0;
                 while (d + run < BEHIND_REACH - 1 && front[i][BEHIND_REACH + (d + run) * step]) run++;
-                if (run >= NMD_BEHIND_MIN && d <= end && d + run > end) {
+                if (run >= NMD_BEHIND_MIN && d + run > end) {
                     if (side) behind_from[i] = (int16_t)(behind.y - d - run + 1);
                     else      behind_to[i] = (int16_t)(behind.y + d + run - 1);
                     break;
@@ -304,9 +305,9 @@ static void behind_find(unsigned width)
     }
     for (int side = 0; side < 2; side++) {              /* a wall, or something narrow? */
         int16_t *cut = side ? behind_from : behind_to, none = side ? -32768 : 32767;
-        for (int i = 0; i < 2 * BEHIND_REACH;) {
+        for (int i = 0; i < 2 * BEHIND_SIDES;) {
             int n = 0;
-            while (i + n < 2 * BEHIND_REACH && cut[i + n] != none) n++;
+            while (i + n < 2 * BEHIND_SIDES && cut[i + n] != none) n++;
             for (int k = 0; k < n && n < NMD_BEHIND_WIDE; k++) cut[i + k] = none;
             i += n + 1;
         }
@@ -316,8 +317,8 @@ static void behind_find(unsigned width)
 static bool behind_hides(unsigned line, int x, unsigned width)
 {
     if (!behind_ready) behind_find(width);
-    int i = x - (behind.x + (int)wide_off(width) - BEHIND_REACH);
-    return i >= 0 && i < 2 * BEHIND_REACH && ((int)line < behind_from[i] || (int)line > behind_to[i]);
+    int i = x - (behind.x + (int)wide_off(width) - BEHIND_SIDES);
+    return i >= 0 && i < 2 * BEHIND_SIDES && ((int)line < behind_from[i] || (int)line > behind_to[i]);
 }
 
 static void draw_sprites(unsigned line, px *out, px *under, unsigned width)
