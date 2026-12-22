@@ -46,6 +46,10 @@ void    z80_wr(uint16_t addr, uint8_t value);
  *   z80_wait_vblank    until the next frame's start (the Z80 interrupt, raised at
  *                      VBlank; its handler at 0038 runs first if IFF1 is set and
  *                      the interrupt mode is 1).
+ * The interrupt is taken inside these calls, as soon as IFF1 is set: its line is held
+ * for a scanline (228 cycles), so a program that disables it for less only delays it.
+ * The handler returns with the registers of Z80 as they were (EI; RETI); what it means
+ * to change in the interrupted program goes in the game's own variables.
  * The Z80's writes to the YM2612 and the PSG reach the chips at its clock. The
  * 68000's code has no elapsed time: the Z80 sees its writes to Z80 RAM as made at
  * the start of the frame (docs/contract.md, "Z80").
@@ -55,6 +59,13 @@ void z80_wait_until(bool (*cond)(void *user), void *user);
 void z80_wait_vblank(void);
 /* Z80 cycles since the start of the current frame. */
 unsigned z80_cycles(void);
+
+/*
+ * True when the program was started at 0000 by a restored state (nmd_state_load) and not
+ * by a reset: its RAM is as the state had it, and a program that keeps its data there can
+ * go on from it instead of starting over (its registers and its place are not saved).
+ */
+bool z80_restored(void);
 
 /* Routines reached by address inside Z80 space (jump tables, RST vectors). */
 typedef void (*z80_routine_fn)(void);

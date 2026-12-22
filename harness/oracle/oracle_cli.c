@@ -24,6 +24,8 @@
  *   --capture-max N        per address (default 16)
  *   --capture-every K      keep only every K-th hit of each address (default 1)
  *   --irq                  routine mode: ADDR ends in RTE (interrupt handler)
+ *   --z80-original         the Z80 program in its RAM, interpreted (z80interp.h), in place of
+ *                          its C: the reference for that C's chip writes and times
  *   --max-cycles N         routine mode limit (default 10000000)
  *   --rom-writes MODE      writes to ROM no mapper claims: ignore (default; traced, and
  *                          reported at the end) or fatal (with the PC and registers)
@@ -36,6 +38,7 @@
 
 #include "nativemd/nativemd.h"
 #include "oracle.h"
+#include "z80interp.h"
 
 static void fatal_handler(const char *msg)
 {
@@ -102,7 +105,7 @@ int nmd_oracle_main(int argc, char **argv, const nmd_game *game)
     const char *capture_dir = ".", *wav_path = NULL;
     unsigned capture_max = 16, capture_every = 1;
     uint64_t frames = 0, max_cycles = 10000000;
-    bool irq = false;
+    bool irq = false, z80_original = false;
     const char *syms[4];
     int nsyms = 0;
 
@@ -140,6 +143,7 @@ int nmd_oracle_main(int argc, char **argv, const nmd_game *game)
             if (!oracle_parse_region(v, &video, &overseas)) { fprintf(stderr, "nmd-oracle: bad --region '%s' (jp|us|eu)\n", v); return 2; }
         }
         else if (strcmp(a, "--irq") == 0) irq = true;
+        else if (strcmp(a, "--z80-original") == 0) z80_original = true;
         else if (a[0] != '-' && !rom_path) rom_path = a;
         else { fprintf(stderr, "nmd-oracle: bad argument '%s' (see oracle_main.c)\n", a); return 2; }
 #undef OPT
@@ -159,6 +163,10 @@ int nmd_oracle_main(int argc, char **argv, const nmd_game *game)
         oracle_game = *game;
         oracle_game.routines = NULL;
         oracle_game.routine_count = 0;
+    }
+    if (z80_original) {                                 /* its program interpreted (z80interp.h) */
+        oracle_game.z80_routines = nmd_z80_original;
+        oracle_game.z80_routine_count = 1;
     }
     nmd_config cfg = { .video = video, .overseas = overseas, .rom_writes = rom_writes, .no_render = true };
     nmd_null_host host = { 0 };
