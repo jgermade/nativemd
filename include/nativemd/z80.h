@@ -63,7 +63,8 @@ unsigned z80_cycles(void);
 /*
  * True when the program was started at 0000 by a restored state (nmd_state_load) and not
  * by a reset: its RAM is as the state had it, and a program that keeps its data there can
- * go on from it instead of starting over (its registers and its place are not saved).
+ * go on from it instead of starting over (its registers and its place are not saved). This
+ * frame's interrupt is due: a program that enables it at once misses none.
  */
 bool z80_restored(void);
 

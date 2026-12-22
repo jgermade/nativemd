@@ -81,11 +81,19 @@ static void test_held_interrupt(void)
 /* ---- A restored state ----------------------------------------------------------------- */
 
 static int starts[4];                                   /* at each start: 1 reset, 2 restored */
+static unsigned at_once[4];                             /* interrupts taken in its first cycles */
 static int start_count;
 
 static void note_start(void)
 {
-    if (start_count < 4) starts[start_count++] = z80_restored() ? 2 : 1;
+    Z80.im = 1;
+    Z80.iff1 = true;
+    taken = 0;
+    z80_delay(4);
+    if (start_count < 4) {
+        at_once[start_count] = taken;
+        starts[start_count++] = z80_restored() ? 2 : 1;
+    }
     for (;;) z80_wait_vblank();
 }
 
@@ -101,6 +109,7 @@ static void test_restored(void)
     CHECK(nmd_state_load(path), "load");
     nmd_run_frames(3);                                  /* the 68000 only waits: no reset of its own */
     CHECK(start_count == 2 && starts[1] == 2, "from a state (%d: %d)", start_count, starts[1]);
+    CHECK(at_once[0] == 0 && at_once[1] == 1, "the frame's interrupt (%u, %u)", at_once[0], at_once[1]);
     m68k_wr16(HW_Z80_RESET, 0x0000);
     m68k_wr16(HW_Z80_RESET, 0x0100);
     nmd_run_frames(3);

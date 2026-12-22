@@ -299,7 +299,7 @@ void z80_run_frame(void)
         if (!z80_coro) nmd_fatal("out of memory creating the Z80 coroutine");
         Z.restart = false;
         Z.clock = 0;
-        irq_left = 0;
+        irq_left = restored ? Z80_IRQ_CYCLES : 0;     /* a state is of a frame's start, its interrupt due */
     }
     if (Z.busreq) return;                         /* held for the whole frame */
     Z.clock = sound_z80_advance(Z.clock, 0);
