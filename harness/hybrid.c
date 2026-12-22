@@ -12,6 +12,8 @@
  *   --line-wait START:END  a loop where the original code waits inside the frame (e.g. for
  *                 a mid-screen HINT): each pass yields a display line (wait_line)
  *   --input       pad script, one line per frame: "P1 [P2]" in hex (NMD_PAD_*)
+ *   --coverage FILE  the addresses of the instructions that ran as original code, as
+ *                 nmd-oracle's: what is left without C on this run's path
  *   --max-cycles  limit between two waits before giving up (default 50000000)
  *   --native      no oracle: the engine alone, an address without C is fatal
  *   --rom-writes  ignore (default; traced and reported at the end) or fatal
@@ -139,7 +141,7 @@ static void fatal_handler(const char *msg)
 
 int nmd_hybrid_main(int argc, char **argv, const nmd_game *game)
 {
-    const char *rom_path = NULL, *idle = NULL, *input = NULL, *trace_path = NULL, *state_out = NULL, *wav_path = NULL, *pack_dir = NULL;
+    const char *rom_path = NULL, *idle = NULL, *input = NULL, *trace_path = NULL, *state_out = NULL, *cov_path = NULL, *wav_path = NULL, *pack_dir = NULL;
     const char *state_in = NULL, *entry = NULL, *line_wait = NULL;
     int smoothing = 0;
     const char *syms[4];
@@ -165,6 +167,7 @@ int nmd_hybrid_main(int argc, char **argv, const nmd_game *game)
         else if (!strcmp(a, "--input") && v)      { input = v; i++; }
         else if (!strcmp(a, "--trace") && v)      { trace_path = v; i++; }
         else if (!strcmp(a, "--state-out") && v)  { state_out = v; i++; }
+        else if (!strcmp(a, "--coverage") && v)   { cov_path = v; i++; }
         else if (!strcmp(a, "--state") && v)      { state_in = v; i++; }
         else if (!strcmp(a, "--pc") && v)         { entry = v; i++; }
         else if (!strcmp(a, "--max-cycles") && v) { max_cycles = strtoull(v, NULL, 10); i++; }
@@ -299,6 +302,7 @@ int nmd_hybrid_main(int argc, char **argv, const nmd_game *game)
         nmd_set_entry(pc);
     }
     if (!native) oracle_install_hybrid(max_cycles);   /* --native: the engine alone */
+    if (cov_path) oracle_enable_coverage();
     do_savestates(0);                                   /* --savestate-in 0:FILE */
 
     FILE *trace = NULL;
@@ -309,6 +313,7 @@ int nmd_hybrid_main(int argc, char **argv, const nmd_game *game)
     nmd_trace_open(NULL);
     if (trace) fclose(trace);
     if (state_out && !nmd_state_save(state_out)) { perror(state_out); return 2; }
+    if (cov_path && !oracle_write_coverage(cov_path)) { perror(cov_path); return 2; }
     printf("%s: %llu frames, %zu routine(s) in C\n", game->name, (unsigned long long)done, game->routine_count);
     nmd_rom_writes_report(stdout, "nmd-hybrid");
     nmd_shutdown();

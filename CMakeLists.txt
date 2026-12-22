@@ -294,6 +294,21 @@ if(NMD_BUILD_TESTS)
             PROPERTIES DEPENDS "hello_hybrid_${MODE};hello_oracle")
     endforeach()
 
+    # Hybrid --coverage: without C, the instructions the oracle executed; with all in C, none.
+    add_test(NAME hello_hybrid_coverage
+        COMMAND nmd-hybrid ${HELLO_ROM} --sym ${HELLO_SYM} --idle WaitLoop:WaitLoopEnd --frames 10
+                --input ${HELLO_DIR}/hello.input --coverage ${OUT}/hybrid.cov)
+    add_test(NAME hello_hybrid_coverage_all
+        COMMAND ${CMAKE_COMMAND} -E compare_files ${OUT}/hello.cov ${OUT}/hybrid.cov)
+    set_tests_properties(hello_hybrid_coverage_all PROPERTIES DEPENDS "hello_hybrid_coverage;hello_oracle")
+    file(WRITE ${OUT}/empty.cov "")
+    add_test(NAME hello_hybrid_coverage_c
+        COMMAND hello-hybrid ${HELLO_ROM} --sym ${HELLO_SYM} --idle WaitLoop:WaitLoopEnd --frames 10
+                --input ${HELLO_DIR}/hello.input --coverage ${OUT}/hybrid_c.cov)
+    add_test(NAME hello_hybrid_coverage_none
+        COMMAND ${CMAKE_COMMAND} -E compare_files ${OUT}/empty.cov ${OUT}/hybrid_c.cov)
+    set_tests_properties(hello_hybrid_coverage_none PROPERTIES DEPENDS hello_hybrid_coverage_c)
+
     # Hybrid from a saved state (--state, --pc): 4 frames from power-on, then 6 more from
     # the state at WaitLoop. Same trace as the oracle resumed there, same end state as
     # 10 frames in one run.

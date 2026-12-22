@@ -104,6 +104,8 @@ validated separately (own test ROMs, other emulators, MiSTer cores).
 - **Corrections to Musashi**: `CLR` to memory performs its read cycle (Musashi omits it;
   the 68000 does it). `TAS` does not write back (Mega Drive bus).
 - `--coverage FILE` lists executed instruction addresses, for `nmd-disasm --coverage`.
+  `nmd-hybrid` has it too: the instructions that ran as original code, so what a run still
+  needs without C (a routine another one's C calls by address included).
 - **ROM writes** that no mapper claims (contract section 3) have no effect and are traced;
   at the end of a run the oracle, `nmd-hybrid` and the suites print how many there were,
   per address, with the origin of the first one: the 68000 PC when original code made it,
