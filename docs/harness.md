@@ -226,7 +226,10 @@ routine table and idle loop (the Sonic 1 client's `s1-play`). Keys: arrows, A / 
 A / B / C, Z / X / C = X / Y / Z (games see them once `io.c` has the 6-button protocol),
 Enter = Start, Alt+Enter (Cmd+Enter on macOS) = fullscreen, P = pause, Tab (held) = fast
 forward, Caps Lock = HUD, V = VSync and F = frame delay (both only with the HUD on, which
-shows them with their state at the bottom of the window), M = mute, Esc = quit.
+shows them with their state at the bottom of the window), M = mute, Esc = the menu.
+In a two-player game (`nmd_game.two_players`) the keyboard is shared, by the keys' places: player 1 R / D / F / G (up, left, down,
+right), Q / A / Z = A / B / C, W / S / X = X / Y / Z, 1 = Start; player 2 the arrows, J / K / L, U / I / O,
+Enter = Start; P, H and F are then not the player's own keys. Two controllers: the first is player 1's.
 
 Frame delay (on by default; F, or `NMD_FRAME_DELAY=0` at start): with VSync pacing the game,
 the host waits after each refresh for most of the period, then reads the pad and computes

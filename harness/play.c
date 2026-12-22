@@ -155,7 +155,7 @@ int nmd_play_main(int argc, char **argv, const nmd_game *game, const char *defau
         fprintf(stderr, "usage: %s ROM [--region jp|us|eu] [--pal] [--no-vsync] [--scale N] [--fullscreen] "
                         "[--idle START:END] [--line-wait START:END] [--sym FILE] [--frames N] [--max-cycles N] [--native] [--late-display] [--width N] [--mod NAME[=VALUE]]...\n"
                         "  --region  jp (60 Hz, Japan), us (60 Hz, default), eu (50 Hz; --pal)\n"
-                        "keys: arrows, A/S/D = A/B/C, Z/X/C = X/Y/Z, Enter = Start, P = pause, "
+                        "keys: arrows, A/S/D = A/B/C, Z/X/C = X/Y/Z, Enter = Start (two players: R/D/F/G, Q/A/Z, W/S/X, 1 and arrows, J/K/L, U/I/O, Enter), P = pause, "
                         "Tab = fast forward, Caps Lock = HUD (FPS, vsync, rate), V = vsync, F = frame delay (both with the HUD on), M = mute, Alt+Enter (Cmd+Enter) = fullscreen, "
                         "Esc = menu (savestates, video, mods, quit), F5 / F9 = save / load the current slot, H = collision boxes (games that report them)\n", argv[0]);
         return 2;
@@ -205,6 +205,7 @@ int nmd_play_main(int argc, char **argv, const nmd_game *game, const char *defau
     nmd_sdl_set_place_image(sdl, game->place_image);
     nmd_sdl_set_counters(sdl, game->counters);
     nmd_sdl_set_status_image(sdl, game->status_image);
+    nmd_sdl_set_two_players(sdl, game->two_players);
     nmd_sdl_set_menu_allowed(sdl, game->menu_allowed);
     nmd_sdl_set_boxes(sdl, game->boxes);
     for (int i = 0; nmd_sdl_setting_key(i); i++) {      /* the rest of the window's settings */

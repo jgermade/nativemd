@@ -144,6 +144,22 @@ unsigned nmd_framebuffer_stride(void);
  * (nmd_get_render_scale x the console's size). Not machine state.
  */
 /*
+ * Interlace mode 2 (Sonic 2's two-player screens) holds 448 lines in two fields, shown in
+ * turns; the picture is the even one, 224 lines (NMD_INTERLACE_FIELD, the default). FULL:
+ * both at once, 448 lines (rows NMD_INTERLACE_WIDTH pixels apart, as nmd_framebuffer_stride
+ * says). SIDES: the same lines, the upper half of the screen at the left and the lower one at
+ * its right, black between: a split screen's two views at their own proportions, 648 pixels
+ * by `lines` (each half's first ones; 0: all, 224). No smoothing in either; a frame with no interlaced line is as usual. Not machine state.
+ */
+enum { NMD_INTERLACE_FIELD, NMD_INTERLACE_FULL, NMD_INTERLACE_SIDES };
+#define NMD_INTERLACE_GAP 8
+#define NMD_INTERLACE_WIDTH (640 + NMD_INTERLACE_GAP)
+void     nmd_set_interlace(int mode, unsigned lines);
+int      nmd_get_interlace(void);
+/* The console pixels nmd_framebuffer's picture stands for, its proportions on the screen:
+ * the picture's size but for a smoothing scale and the 448 lines (320 x 224). */
+void     nmd_framebuffer_view(int *width, int *height);
+/*
  * Overlay tiles: up to 8 inclusive ranges of VRAM tile numbers of a game's HUD (score,
  * lives), which a host can leave out of the picture behind its menu. nmd_overlay_mask: the last frame's pixels a
  * sprite of those tiles drew (one byte a console pixel, rows NMD_FB_STRIDE; 1 = HUD), or
@@ -173,6 +189,8 @@ void     nmd_render_finish(void);   /* the engine calls it after each frame's di
  * sets it again as it runs).
  */
 void nmd_wide_blank(unsigned left, unsigned right);
+/* Those pixels in the backdrop's colour instead of black (a logo on a plain colour). */
+void nmd_wide_blank_backdrop(bool on);
 
 /* Between frames (e.g. from a host's menu): nmd_config.width (0 or 336-424; the picture's
  * width from the next frame) and early_display (the frame order from the next frame; each

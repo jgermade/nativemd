@@ -106,6 +106,10 @@ static void test_wide(void)
     nmd_run_frames(1);
     CHECK(pixel(39, 8) == 0xFF000000u && pixel(40, 8) == WHITE && pixel(368, 8) == 0xFF000000u &&
           pixel(359, 100) == BLUE, "wide: blanked up to the view only");
+    nmd_wide_blank_backdrop(true);
+    nmd_run_frames(1);
+    CHECK(pixel(0, 8) == BLUE && pixel(39, 8) == BLUE && pixel(40, 8) == WHITE, "wide: the ends in the backdrop's colour");
+    nmd_wide_blank_backdrop(false);
     /* The per-line limits in a wide picture: 21 sprites in the view on a line, the 21st
      * dropped as on the VDP; one wholly in the left side drawn without counting. */
     nmd_wide_blank(0, 0);
@@ -130,6 +134,48 @@ static uint32_t mix(uint32_t over, uint32_t under, unsigned alpha)
         r |= (uint32_t)((((over >> sh) & 0xFF) * alpha + ((under >> sh) & 0xFF) * (255 - alpha) + 127) / 255) << sh;
     return r;
 }
+
+/* Interlace mode 2: the even field, both, both side by side. */
+static void test_interlace(void)
+{
+    uint8_t *r = nmd_vdp_regs(), was = r[12];
+    int w, h, vw, vh;
+    memset(nmd_vram(), 0, 65536);
+    r[1] |= 0x40;
+    nmd_cram()[1] = 0x00E;
+    nmd_cram()[2] = 0x0E0;
+    r[12] = 0x87;                                     /* H40, 448 lines */
+    for (int y = 0; y < 16; y++) memset(nmd_vram() + 2 * 64 + y * 4, y & 1 ? 0x22 : 0x11, 4);
+    put16(0xE000, 2);                                   /* plane B: a cell at the top left, */
+    put16(0xE000 + 14 * 128 + 2, 2);                    /* one at line 224, column 1 */
+    nmd_run_frames(1);
+    const uint32_t *p = nmd_framebuffer(&w, &h);
+    CHECK(w == 320 && h == 224, "one field: %d x %d", w, h);
+    uint32_t even = p[0], odd;
+    CHECK(p[nmd_framebuffer_stride()] == even, "one field: the even lines only");
+    nmd_set_interlace(NMD_INTERLACE_FULL, 0);
+    nmd_run_frames(1);
+    p = nmd_framebuffer(&w, &h);
+    nmd_framebuffer_view(&vw, &vh);
+    unsigned st = nmd_framebuffer_stride();
+    odd = p[st];
+    CHECK(w == 320 && h == 448 && vw == 320 && vh == 224, "both fields: %d x %d for %d x %d", w, h, vw, vh);
+    CHECK(p[0] == even && odd != even && p[2 * st] == even && p[15 * st] == odd && p[16 * st] == BLUE, "both fields: the lines in turns");
+    CHECK(p[224 * st + 8] == even && p[225 * st + 8] == odd, "both fields: the lower half");
+    nmd_set_interlace(NMD_INTERLACE_SIDES, 216);
+    nmd_render_again();
+    p = nmd_framebuffer(&w, &h);
+    nmd_framebuffer_view(&vw, &vh);
+    st = nmd_framebuffer_stride();
+    CHECK(w == 648 && h == 216 && vw == 648 && vh == 216, "side by side: %d x %d for %d x %d", w, h, vw, vh);
+    CHECK(p[0] == even && p[st] == odd && p[320] == 0xFF000000u && p[328] == BLUE && p[336] == even && p[st + 336] == odd, "side by side: the halves");
+    r[12] = was;
+    nmd_run_frames(1);
+    nmd_framebuffer(&w, &h);
+    CHECK(w == 320 && h == 224, "not interlaced: as usual, %d x %d", w, h);
+    nmd_set_interlace(NMD_INTERLACE_FIELD, 0);
+}
+
 static void test_pack(void)
 {
     setup();
@@ -371,6 +417,7 @@ int main(void)
 
     test_wide();
     test_pack();
+    test_interlace();
     nmd_shutdown();
     if (failures) { fprintf(stderr, "%d failure(s)\n", failures); return 1; }
     printf("test_render: ok\n");
