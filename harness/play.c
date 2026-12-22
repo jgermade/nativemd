@@ -7,6 +7,9 @@
 #include "pack_load.h"
 #include "oracle/oracle.h"
 #include "sdl/sdl_host.h"
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
 
 /*
  * The options file (docs/harness.md, "Playing"): ROM-without-extension.options, text lines
@@ -122,7 +125,7 @@ static const char *default_value(const char *key)
     return NULL;
 }
 
-int nmd_play_main(int argc, char **argv, const nmd_game *game, const char *default_idle)
+static int play(int argc, char **argv, const nmd_game *game, const char *default_idle)
 {
     const char *pack_dir = NULL, *rom_path = NULL, *idle = default_idle, *syms[4], *line_wait = NULL;
     int nsyms = 0, scale = 3;
@@ -277,4 +280,13 @@ int nmd_play_main(int argc, char **argv, const nmd_game *game, const char *defau
     nmd_sdl_close(sdl);
     free(rom);
     return 0;
+}
+
+int nmd_play_main(int argc, char **argv, const nmd_game *game, const char *default_idle)
+{
+    int rc = play(argc, argv, game, default_idle);
+#ifdef __EMSCRIPTEN__                /* main was suspended: its caller, the page, is long gone */
+    emscripten_force_exit(rc);
+#endif
+    return rc;
 }
