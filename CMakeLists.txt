@@ -19,10 +19,16 @@ endif()
 
 # --- Engine -----------------------------------------------------------------
 
+if(EMSCRIPTEN)                      # WebAssembly has no ucontext: fibers, which need Asyncify
+    set(NMD_CORO src/coro_fiber.c)
+else()
+    set(NMD_CORO src/coro_ucontext.c)
+endif()
+
 add_library(nativemd
     src/bus.c
     src/cart.c
-    src/coro_ucontext.c
+    ${NMD_CORO}
     src/host_null.c
     src/io.c
     src/machine.c
@@ -40,6 +46,10 @@ target_include_directories(nativemd PUBLIC include)
 target_compile_options(nativemd PRIVATE ${NMD_WARNINGS})
 target_compile_definitions(nativemd PRIVATE _POSIX_C_SOURCE=200809L)
 target_link_libraries(nativemd PRIVATE ymfm m)
+if(EMSCRIPTEN)
+    # The game's code runs deep under its coroutine; the ROM and the pictures need the memory.
+    target_link_options(nativemd INTERFACE -sASYNCIFY -sSTACK_SIZE=1MB -sALLOW_MEMORY_GROWTH)
+endif()
 if(APPLE)   # ucontext: deprecated on macOS, but it works
     set_source_files_properties(src/coro_ucontext.c PROPERTIES COMPILE_OPTIONS -Wno-deprecated-declarations)
 endif()
@@ -55,7 +65,9 @@ set_target_properties(ymfm PROPERTIES CXX_STANDARD 14 CXX_STANDARD_REQUIRED ON
                       POSITION_INDEPENDENT_CODE ON)
 target_compile_options(ymfm PRIVATE -w)
 # A client project that enables only C links with the C linker: give it the C++ runtime.
-if(NOT CMAKE_VERSION VERSION_LESS 3.18)
+if(EMSCRIPTEN)
+    target_link_options(nativemd INTERFACE -sDEFAULT_TO_CXX)
+elseif(NOT CMAKE_VERSION VERSION_LESS 3.18)
     if(APPLE)
         set(NMD_CXX_RUNTIME c++)
     else()
@@ -71,6 +83,9 @@ set(MUSASHI_GEN ${CMAKE_CURRENT_BINARY_DIR}/musashi)
 file(MAKE_DIRECTORY ${MUSASHI_GEN})
 add_executable(m68kmake ${MUSASHI_DIR}/m68kmake.c)
 target_compile_options(m68kmake PRIVATE -w)
+if(EMSCRIPTEN)   # runs at build time, in node: with the machine's files
+    target_link_options(m68kmake PRIVATE -sNODERAWFS)
+endif()
 add_custom_command(
     OUTPUT ${MUSASHI_GEN}/m68kops.c ${MUSASHI_GEN}/m68kops.h
     COMMAND m68kmake ${MUSASHI_GEN} ${MUSASHI_DIR}/m68k_in.c
@@ -107,7 +122,15 @@ target_link_libraries(nmd_harness PUBLIC nativemd nmd_compare musashi_cpu)
 target_compile_options(nmd_harness PRIVATE ${NMD_WARNINGS})
 
 # Desktop host and interactive play (optional: SDL2).
-find_package(SDL2 QUIET)
+if(EMSCRIPTEN)                      # Emscripten's own port of SDL2
+    add_library(nmd_sdl2_port INTERFACE)
+    target_compile_options(nmd_sdl2_port INTERFACE -sUSE_SDL=2)
+    target_link_options(nmd_sdl2_port INTERFACE -sUSE_SDL=2)
+    add_library(SDL2::SDL2 ALIAS nmd_sdl2_port)
+    set(SDL2_FOUND TRUE)
+else()
+    find_package(SDL2 QUIET)
+endif()
 if(SDL2_FOUND)
     # The HUD's font (Inter, OFL), embedded as a C array.
     set(NMD_FONT ${CMAKE_CURRENT_SOURCE_DIR}/third_party/inter/Inter-Medium.ttf)

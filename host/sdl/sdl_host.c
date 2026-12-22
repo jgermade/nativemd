@@ -63,6 +63,12 @@
  * it closes reach the game only once released. F5 / F9 save to / load from the current
  * slot while playing, with a message on the picture for 2 s. H shows or hides the game's
  * collision boxes (nmd_game.boxes; also Graphic options' "Collision boxes").
+ *
+ * In a browser (Emscripten): a present waits for the page's next animation frame, which is the
+ * display's refresh (measured at the start: SDL does not know it), so VSync paces the game as
+ * above; a tab in the background gets none, and the game holds. Every wait is made of those, as
+ * the page is frozen while the program does not give it back control. There is no frame delay
+ * (timers there are too coarse) and the sound's queue is deeper. The window is the page's canvas.
  */
 #include <math.h>
 #include <stdio.h>
@@ -72,6 +78,9 @@
 #include <time.h>
 
 #include <SDL.h>
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
 
 #include "sdl_host.h"
 #include "hud_text.h"
@@ -195,14 +204,27 @@ struct nmd_sdl {
     int                 def_scale, def_smoothing, def_hud;
     bool                def_fullscreen, def_vsync, def_fd, def_early, def_menu_start;
     int                 opt_def[64];
+    bool                menu_was_open;       /* since the last nmd_sdl_take_menu_closed */
+#ifdef __EMSCRIPTEN__
+    double              web_period;          /* seconds between animation frames, as measured */
+    uint64_t            web_refresh;         /* the last one waited for (performance counter) */
+    bool                web_skipped;         /* the last present did not wait */
+#endif
 };
 
 #define AUDIO_RATE     48000
+#ifndef __EMSCRIPTEN__
 #define AUDIO_DEPTH_S  0.02          /* queue depth aimed at, to start with (NMD_AUDIO_MS) */
 #define AUDIO_DEPTH_STEP_S 0.005     /* added at each gap (the queue ran dry) */
 #define AUDIO_DEPTH_MAX_S  0.06
-#define AUDIO_CALM_S   15.0          /* this long without a gap: the depth 5 ms lower */
 #define AUDIO_DEVICE_SAMPLES 256     /* the device's buffer (~5 ms at 48 kHz) */
+#else                                /* a browser: the sound's callback waits for the game's code */
+#define AUDIO_DEPTH_S  0.05
+#define AUDIO_DEPTH_STEP_S 0.005
+#define AUDIO_DEPTH_MAX_S  0.1
+#define AUDIO_DEVICE_SAMPLES 1024
+#endif
+#define AUDIO_CALM_S   15.0          /* this long without a gap: the depth 5 ms lower */
 #define AUDIO_MAX_ADJ  0.005         /* most a frame's samples are stretched or squeezed */
 
 /* The HUD is on while Caps Lock is; V and F (VSync, frame delay) act only then. */
@@ -375,12 +397,94 @@ static void measure_fps(nmd_sdl *s)
     }
 }
 
+#ifdef __EMSCRIPTEN__
+/* The page's next animation frame; its time in ms. */
+EM_ASYNC_JS(double, web_animation_frame, (void), { return await new Promise(r => requestAnimationFrame(r)); });
+
+/* The refresh period: the mean of the intervals near their median, without the hitches of a
+ * page that has just started (some browsers round the times to whole ms: the mean, then). */
+static int by_value(const void *a, const void *b)
+{
+    double x = *(const double *)a, y = *(const double *)b;
+    return (x > y) - (x < y);
+}
+static void web_measure_refresh(nmd_sdl *s)
+{
+    enum { FRAMES = 31 };
+    double dt[FRAMES], sum = 0, last = web_animation_frame();
+    int n = 0;
+    for (int i = 0; i < FRAMES; i++) {
+        double t = web_animation_frame();
+        dt[i] = t - last;
+        last = t;
+    }
+    qsort(dt, FRAMES, sizeof *dt, by_value);
+    for (int i = 0; i < FRAMES; i++)
+        if (fabs(dt[i] - dt[FRAMES / 2]) <= dt[FRAMES / 2] * 0.2) { sum += dt[i]; n++; }
+    s->web_period = n && sum > 0 ? sum / n / 1000.0 : 1.0 / 60;
+}
+#endif
+
+static void set_vsync(nmd_sdl *s, bool on)
+{
+#ifdef __EMSCRIPTEN__
+    (void)s; (void)on;                                  /* show() waits */
+#else
+    SDL_RenderSetVSync(s->renderer, on ? 1 : 0);
+#endif
+}
+
+static int display_refresh(const nmd_sdl *s)
+{
+#ifdef __EMSCRIPTEN__
+    return (int)lround(1.0 / s->web_period);
+#else
+    SDL_DisplayMode m;
+    return SDL_GetCurrentDisplayMode(SDL_GetWindowDisplayIndex(s->window), &m) == 0 ? m.refresh_rate : 0;
+#endif
+}
+
+/* The picture drawn goes to the display. */
+static void show(nmd_sdl *s)
+{
+    SDL_RenderPresent(s->renderer);
+#ifdef __EMSCRIPTEN__
+    /* Wait for the refresh, but when fast-forwarding (as many frames as fit in one) or, paced
+     * by the clock, more than a frame late (a display slower than the game): never twice. */
+    uint64_t now = SDL_GetPerformanceCounter(), freq = SDL_GetPerformanceFrequency();
+    bool skip = s->fast_forward ? now - s->web_refresh < (uint64_t)(0.012 * (double)freq)
+                                : !s->web_skipped && !s->vsync_paces && s->next &&
+                                  now > s->next + (uint64_t)(0.75 * s->frame_s * (double)freq);
+    s->web_skipped = skip;
+    if (skip) return;
+    web_animation_frame();
+    s->web_refresh = SDL_GetPerformanceCounter();
+#endif
+}
+
+/* Wait until a time (performance counter); the time now. In a browser, to the refresh nearest
+ * to it: at least one present has given the page control in every frame. */
+static uint64_t hold_until(const nmd_sdl *s, uint64_t until)
+{
+    uint64_t now, freq = SDL_GetPerformanceFrequency();
+#ifdef __EMSCRIPTEN__
+    uint64_t half = (uint64_t)(s->web_period / 2 * (double)freq);
+    while ((now = SDL_GetPerformanceCounter()) + half < until) web_animation_frame();
+#else
+    (void)s;
+    while ((now = SDL_GetPerformanceCounter()) < until) {
+        uint64_t left_ms = (until - now) * 1000 / freq;
+        if (left_ms > 2) SDL_Delay((uint32_t)(left_ms - 1));
+    }
+#endif
+    return now;
+}
+
 /* Whether VSync can pace the game: the display's refresh close to the game's rate. */
 static void update_vsync(nmd_sdl *s)
 {
-    SDL_RenderSetVSync(s->renderer, s->vsync ? 1 : 0);
-    SDL_DisplayMode m;
-    int hz = SDL_GetCurrentDisplayMode(SDL_GetWindowDisplayIndex(s->window), &m) == 0 ? m.refresh_rate : 0;
+    set_vsync(s, s->vsync);
+    int hz = display_refresh(s);
     double rate = 1.0 / s->frame_s;
     s->vsync_paces = false;
     s->vsync_every = 1;
@@ -442,8 +546,12 @@ static int menu_items(const nmd_sdl *s, menu_item *it)
         return n;
     }
     if (s->menu_page == 1) {
+#ifdef __EMSCRIPTEN__                /* the page has the window's size, and its refresh paces */
+        static const int video[] = { M_FULLSCREEN, M_EARLY, M_SMOOTH, M_STATS, M_MENUKEY };
+#else
         static const int video[] = { M_SCALE, M_FULLSCREEN, M_VSYNC, M_DELAY, M_EARLY, M_SMOOTH, M_STATS, M_MENUKEY };
-        for (int i = 0; i < 8; i++) it[n++] = (menu_item){ video[i], -1, NULL };
+#endif
+        for (size_t i = 0; i < sizeof video / sizeof *video; i++) it[n++] = (menu_item){ video[i], -1, NULL };
         if (s->boxes) it[n++] = (menu_item){ M_BOXES, -1, NULL };   /* the game reports them */
         for (int i = 0; i < s->option_count; i++)
             if (!strcmp(option_section(&s->options[i]), "Graphics")) it[n++] = (menu_item){ M_OPTION, i, NULL };
@@ -786,7 +894,7 @@ static void read_status(nmd_sdl *s)
 /* The menu opens on its main page, Continue selected; the slots read again. */
 static void menu_open(nmd_sdl *s)
 {
-    s->menu_open = true;
+    s->menu_open = s->menu_was_open = true;
     s->menu_page = 0;
     s->menu_sel = 0;
     s->menu_bar = false;
@@ -1580,6 +1688,9 @@ static void handle_events(nmd_sdl *s)
             break;
         }
     }
+#ifdef __EMSCRIPTEN__                                   /* the browser leaves fullscreen by itself (Esc) */
+    s->fullscreen = (SDL_GetWindowFlags(s->window) & SDL_WINDOW_FULLSCREEN) != 0;
+#endif
 }
 
 /* The width that fills the window (nmd_set_fit_width): its proportion x 224 lines, a
@@ -1800,7 +1911,7 @@ static void draw(nmd_sdl *s, const uint32_t *argb, int width, int height)
         s->quit = true;
     }
     uint64_t tp = SDL_GetPerformanceCounter();
-    SDL_RenderPresent(s->renderer);
+    show(s);
     s->present_ticks = SDL_GetPerformanceCounter() - tp;   /* how long it waited (VSync) */
 }
 
@@ -1848,6 +1959,9 @@ static void frame_delay(nmd_sdl *s, uint64_t now)
     }
     s->fd_vblank = now;
     s->fd_delay_ms = 0;
+#ifdef __EMSCRIPTEN__
+    s->fd_on = false;                                   /* not in a browser (F, with the HUD) */
+#endif
     if (!s->fd_on) return;
     double cost = 0;
     for (int i = 0; i < 60; i++) if (s->fd_cost_ms[i] > cost) cost = s->fd_cost_ms[i];
@@ -1855,11 +1969,7 @@ static void frame_delay(nmd_sdl *s, uint64_t now)
     double wait = period_ms - cost - s->fd_margin_ms;
     if (wait < 1.0) return;
     s->fd_delay_ms = wait;
-    uint64_t until = now + (uint64_t)(wait / 1000.0 * (double)freq);
-    while ((now = SDL_GetPerformanceCounter()) < until) {
-        uint64_t left_ms = (until - now) * 1000 / freq;
-        if (left_ms > 2) SDL_Delay((uint32_t)(left_ms - 1));
-    }
+    hold_until(s, now + (uint64_t)(wait / 1000.0 * (double)freq));
     handle_events(s);                                   /* the pad as it is now */
 }
 
@@ -1922,7 +2032,9 @@ static void pace(nmd_sdl *s, const uint32_t *argb, int width, int height)
         else read_status(s);                            /* the status as it is now */
     }
     while ((s->paused || (s->menu_open && !s->bar_live)) && !s->quit) {   /* P or the menu: hold the game */
-        SDL_Delay(16);
+#ifndef __EMSCRIPTEN__
+        SDL_Delay(16);                                  /* a browser: drawing waits */
+#endif
         handle_events(s);
         if (s->redraw) {                                /* an option changed: its effect shown */
             s->redraw = false;
@@ -1944,7 +2056,7 @@ static void pace(nmd_sdl *s, const uint32_t *argb, int width, int height)
     bool ff = keys[SDL_SCANCODE_TAB] != 0;
     if (ff != s->fast_forward) {                        /* no VSync while fast-forwarding */
         s->fast_forward = ff;
-        SDL_RenderSetVSync(s->renderer, s->vsync && !ff ? 1 : 0);
+        set_vsync(s, s->vsync && !ff);
     }
     if (ff) { s->next = now; return; }
     if (s->vsync_paces) {                               /* SDL_RenderPresent waited for it */
@@ -1957,12 +2069,7 @@ static void pace(nmd_sdl *s, const uint32_t *argb, int width, int height)
         if (s->unwaited && s->present_ticks > (uint64_t)(period * 0.25 * (double)freq)) s->unwaited = false;
         else if (s->unwaited_streak >= 3) s->unwaited = true;
         if (s->unwaited) {
-            uint64_t until = s->fd_vblank + (uint64_t)(s->frame_s * (double)freq);
-            while ((now = SDL_GetPerformanceCounter()) < until) {
-                uint64_t left_ms = (until - now) * 1000 / freq;
-                if (left_ms > 2) SDL_Delay((uint32_t)(left_ms - 1));
-            }
-            s->fd_vblank = now;
+            s->fd_vblank = hold_until(s, s->fd_vblank + (uint64_t)(s->frame_s * (double)freq));
             s->next = 0;
             return;
         }
@@ -1974,10 +2081,7 @@ static void pace(nmd_sdl *s, const uint32_t *argb, int width, int height)
     }
     if (s->next == 0 || now > s->next + 4 * step) s->next = now;   /* late: resynchronise */
     s->next += step;
-    while ((now = SDL_GetPerformanceCounter()) < s->next) {
-        uint64_t left_ms = (s->next - now) * 1000 / freq;
-        if (left_ms > 2) SDL_Delay((uint32_t)(left_ms - 1));
-    }
+    hold_until(s, s->next);
 }
 
 static void push_audio(void *user, const int16_t *in, size_t frames)
@@ -2170,6 +2274,12 @@ static uint64_t time_us(void *user)
     return SDL_GetPerformanceCounter() * 1000000u / SDL_GetPerformanceFrequency();
 }
 
+#ifdef __EMSCRIPTEN__
+#define WINDOW_FLAGS SDL_WINDOW_ALLOW_HIGHDPI           /* the canvas at the display's own pixels */
+#else
+#define WINDOW_FLAGS 0
+#endif
+
 nmd_sdl *nmd_sdl_open(const char *title, const char *region, int scale, bool fullscreen, bool vsync,
                       nmd_video video)
 {
@@ -2180,9 +2290,13 @@ nmd_sdl *nmd_sdl_open(const char *title, const char *region, int scale, bool ful
     nmd_sdl *s = calloc(1, sizeof *s);
     if (!s) return NULL;
     if (scale < 1) scale = 3;
+#ifdef __EMSCRIPTEN__
+    SDL_SetHint(SDL_HINT_EMSCRIPTEN_ASYNCIFY, "0");     /* SDL does not wait by itself: show() does */
+    web_measure_refresh(s);
+#endif
     s->frame_s = video == NMD_VIDEO_PAL ? 1.0 / 49.701 : 1.0 / 59.922;
     s->window = SDL_CreateWindow(title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                                 320 * scale, 224 * scale, SDL_WINDOW_RESIZABLE);
+                                 320 * scale, 224 * scale, SDL_WINDOW_RESIZABLE | WINDOW_FLAGS);
     if (!s->window) {
         fprintf(stderr, "nativemd: SDL_CreateWindow: %s\n", SDL_GetError());
         free(s);
@@ -2215,6 +2329,9 @@ nmd_sdl *nmd_sdl_open(const char *title, const char *region, int scale, bool ful
     s->fd_margin_ms = 2.0;
     const char *fd = getenv("NMD_FRAME_DELAY");
     s->fd_on = !(fd && !strcmp(fd, "0"));
+#ifdef __EMSCRIPTEN__
+    s->fd_on = false;
+#endif
     the_host = s;
     return s;
 }
@@ -2252,7 +2369,9 @@ bool nmd_sdl_apply_setting(nmd_sdl *s, const char *key, const char *value)
     if      (!strcmp(key, "scale"))       { if (v < 1 || v > 8) return false; if (v != window_scale(s)) set_window_scale(s, (int)v); }
     else if (!strcmp(key, "fullscreen"))  { if ((v != 0) != s->fullscreen) toggle_fullscreen(s); }
     else if (!strcmp(key, "vsync"))       { s->vsync = v != 0; update_vsync(s); }
+#ifndef __EMSCRIPTEN__
     else if (!strcmp(key, "frame-delay")) s->fd_on = v != 0;
+#endif
     else if (!strcmp(key, "statistics"))  s->hud_mode = v == 1 ? 2 : v == 2 ? 1 : 0;
     else if (!strcmp(key, "menu-start"))  s->menu_start_tap = v != 0;
     else if (!strcmp(key, "slot"))        { if (v < 1 || v > SAVE_SLOTS) return false; s->save_slot = (int)v; }
@@ -2269,6 +2388,13 @@ nmd_host nmd_sdl_host(nmd_sdl *s)
 }
 
 bool nmd_sdl_quit_requested(const nmd_sdl *s) { return s->quit; }
+
+bool nmd_sdl_take_menu_closed(nmd_sdl *s)
+{
+    if (!s->menu_was_open || s->menu_open) return false;
+    s->menu_was_open = false;
+    return true;
+}
 
 void nmd_sdl_set_options(nmd_sdl *s, const nmd_option *options, size_t count)
 {
