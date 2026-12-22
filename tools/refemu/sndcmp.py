@@ -18,6 +18,9 @@
                                               that segment; where the references are
                                               silent, below SILENCE_RMS
                                            p  pitch within PITCH_HZ of every reference
+                                           h  the same by its harmonics (2nd to 5th, the
+                                              median of each over its number), for a tone
+                                              whose fundamental wavers (periodic noise)
                                            s  spectral shape: energy in sixth-octave bands
                                               (100 Hz-8 kHz), overall level removed, within
                                               SHAPE_DB (RMS over the bands; or of how far
@@ -149,6 +152,13 @@ def peak_hz(rate, seg):
     return np.fft.rfftfreq(n * 8, 1 / rate)[np.argmax(m)]
 
 
+def harmonics_hz(rate, seg):
+    n, f0 = len(seg), peak_hz(rate, seg)
+    m, f = np.abs(np.fft.rfft(seg * np.hanning(n), n * 8)), np.fft.rfftfreq(n * 8, 1 / rate)
+    near = [np.abs(f - h * f0) < f0 / 20 for h in range(2, 6)]
+    return float(np.median([f[b][np.argmax(m[b])] / h for h, b in zip(range(2, 6), near)]))
+
+
 def shape(rate, seg):
     n = 16384
     acc, k = 0, 0
@@ -232,8 +242,9 @@ def rom_check(args):
                 lo, hi = min(lr) / LEVEL_MARGIN, max(lr) * LEVEL_MARGIN
                 report(lo <= la <= hi, f'level {la:.0f}, references {" ".join(f"{x:.0f}" for x in lr)} '
                                        f'(range {lo:.0f}-{hi:.0f})')
-        if 'p' in checks:
-            pa, pr = peak_hz(ra, sa), [peak_hz(r, s) for r, s in rs]
+        if 'p' in checks or 'h' in checks:
+            hz = harmonics_hz if 'h' in checks else peak_hz
+            pa, pr = hz(ra, sa), [hz(r, s) for r, s in rs]
             report(all(abs(pa - p) <= PITCH_HZ for p in pr),
                    f'pitch {pa:.2f} Hz, references {" ".join(f"{p:.2f}" for p in pr)}')
         if 's' in checks:

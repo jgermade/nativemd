@@ -106,10 +106,14 @@ static void test_wide(void)
     nmd_run_frames(1);
     CHECK(pixel(39, 8) == 0xFF000000u && pixel(40, 8) == WHITE && pixel(368, 8) == 0xFF000000u &&
           pixel(359, 100) == BLUE, "wide: blanked up to the view only");
-    nmd_wide_blank_backdrop(true);
+    nmd_wide_extend(true);
+    sprite(0, 128 + 8, 0, 0, 0x0002, 128 - 30);         /* view x -30: over the side */
     nmd_run_frames(1);
-    CHECK(pixel(0, 8) == BLUE && pixel(39, 8) == BLUE && pixel(40, 8) == WHITE, "wide: the ends in the backdrop's colour");
-    nmd_wide_blank_backdrop(false);
+    CHECK(pixel(0, 8) == WHITE && pixel(39, 8) == WHITE && pixel(367, 8) == pixel(359, 8) && pixel(399, 8) == pixel(359, 8) &&
+          pixel(0, 100) == BLUE, "wide: the ends as the view's edges");
+    CHECK(pixel(10, 9) == WHITE || pixel(10, 9) == GREEN, "wide: a sprite over them: %08X", pixel(10, 9));
+    nmd_wide_extend(false);
+    sprite(0, 0, 0, 0, 0x0002, 0);
     /* The per-line limits in a wide picture: 21 sprites in the view on a line, the 21st
      * dropped as on the VDP; one wholly in the left side drawn without counting. */
     nmd_wide_blank(0, 0);
@@ -358,6 +362,56 @@ static void test_pack(void)
     CHECK(pixel(0, 0) == GREEN && pixel(16, 0) == RED && !nmd_pack_active(), "pack: cleared");
 }
 
+/* nmd_set_sprites_behind: a 32 x 32 sprite, lines 72-103, a wall in front on lines 80-95. */
+static void test_behind(void)
+{
+    static const int first[1][2] = { { 0, 1 } }, second[1][2] = { { 1, 1 } };
+    nmd_shutdown();
+    setup();
+    memset(vram + 32 * 3, 0x22, 32 * 16);               /* tiles 3-18: colour 2 */
+    sprite(0, 128 + 72, 0x0F, 0, 0x2003, 128 + 64);
+    for (unsigned r = 10; r < 12; r++) for (unsigned c = 5; c < 15; c++) put16(0xC000 + (r * 64 + c) * 2, 0x8002);
+    nmd_run_frames(1);
+    CHECK(pixel(80, 75) == WHITE && pixel(80, 85) == GREEN && pixel(80, 98) == WHITE, "out on both sides of the wall");
+    nmd_set_sprites_behind(first, 1, 80, 78, 70, 90);
+    nmd_run_frames(1);
+    CHECK(pixel(80, 75) == WHITE && pixel(80, 85) == GREEN && pixel(80, 98) == BLUE, "not past the wall: %08X", pixel(80, 98));
+    nmd_set_sprites_behind(second, 1, 80, 78, 70, 90);
+    nmd_run_frames(1);
+    CHECK(pixel(80, 98) == WHITE, "another sprite: as it was");
+    nmd_set_sprites_behind(first, 1, 80, 78, 70, 100);
+    nmd_run_frames(1);
+    CHECK(pixel(80, 98) == WHITE, "the character comes out too: as it was");
+    nmd_set_sprites_behind(first, 1, 80, 78, 70, 90);
+    for (unsigned r = 10; r < 12; r++) for (unsigned c = 5; c < 15; c++) if (c < 9 || c > 10) put16(0xC000 + (r * 64 + c) * 2, 0);
+    nmd_run_frames(1);
+    CHECK(pixel(80, 85) == GREEN && pixel(80, 98) == WHITE, "a post, not a wall: as it was");
+    nmd_set_sprites_behind(NULL, 0, 0, 0, 0, 0);
+}
+
+/* With the early display a state taken in the middle of a frame (no VBlank flag) still gives
+ * its first VINT a set flag: handlers wait for it. */
+static int vints, vints_in_vblank;
+static void idle_unmasked(void) { M68K.sr = 0x2300; for (;;) wait_vblank(); }
+static void on_vint(void) { vints++; vints_in_vblank += (m68k_rd16(0xC00004) & 8) != 0; }
+static void test_early_vint(void)
+{
+    static const nmd_routine two[] = { { 0x000200, idle_unmasked, "Idle" }, { 0x000300, on_vint, "VInt" } };
+    static const nmd_game g = { .name = "vint", .routines = two, .routine_count = 2 };
+    nmd_shutdown();
+    rom[0x078 + 2] = 0x03;                              /* the VINT's vector: $300 */
+    nmd_config cfg = { .video = NMD_VIDEO_NTSC, .early_display = true };
+    if (!nmd_init(&cfg, &g, rom, sizeof rom)) { fprintf(stderr, "init failed\n"); exit(2); }
+    nmd_vdp_regs()[1] = 0x64;                           /* display and VINT on */
+    nmd_run_frames(2);
+    static nmd_state_image img;
+    nmd_state_capture(&img);
+    img.vdp_in_vblank = false;
+    nmd_state_apply(&img);
+    nmd_run_frames(1);
+    CHECK(vints == 3 && vints_in_vblank == 3, "VINTs with the VBlank flag: %d of %d", vints_in_vblank, vints);
+}
+
 int main(void)
 {
     setup();
@@ -418,6 +472,8 @@ int main(void)
     test_wide();
     test_pack();
     test_interlace();
+    test_behind();
+    test_early_vint();
     nmd_shutdown();
     if (failures) { fprintf(stderr, "%d failure(s)\n", failures); return 1; }
     printf("test_render: ok\n");

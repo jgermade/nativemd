@@ -295,6 +295,7 @@ machines, with thresholds; exit status 1 if one fails).
 |---|---|
 | `l` level | the RMS, relative to the machine's own level on a normalising segment (`--norm`: the machines' overall gains differ by 1.5x), is within the references' range widened by 15 % either way; where the references are silent, below 50 |
 | `p` pitch | the strongest frequency is within 0.1 Hz of every reference's |
+| `h` pitch by harmonics | the same for the median of the 2nd to 5th harmonics, each over its number: a tone whose fundamental wavers (periodic noise: BlastEm's moved 0.16 Hz between builds, its harmonics 0.01) |
 | `s` spectral shape | the energy in sixth-octave bands from 100 Hz to 8 kHz, overall level removed, is within 3 dB RMS of the nearest reference (or within the references' own distance, if larger: periodic noise aliases differently at each output rate) |
 | `e` envelope | the RMS every 10 ms correlates >= 0.95 with every reference's, aligned by up to 0.1 s |
 

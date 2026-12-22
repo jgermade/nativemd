@@ -7,18 +7,20 @@ interrupts, sound, controllers, saves and frame pacing.
 
 Fidelity: **behaviour-exact, not cycle-exact.** See [docs/contract.md](docs/contract.md).
 
-Status: early draft (contract 0.1). The engine runs games' C with the VDP's picture
+Status: 0.1.0 (contract 0.1: it may still change). The engine runs games' C with the VDP's picture
 (rendering of mode 5, line by line), sound (YM2612 through ymfm, the PSG, the Z80 program
 as a coroutine with its own clock) and a desktop host (SDL2: window, pads, audio). The
 verification harness has an oracle (Musashi running the original 68000 code on the same
 hardware model), per-routine suites, hybrid execution (original code and C mixed in one
 run), state fuzzing and per-suite coverage of the original code. A `hello` program's C
-matches its 68000 code access for access. The first real client, a Sonic 1 decompilation
-kept in a separate repository, has C for every routine a player reaches (371, its sound
-driver and its Z80 DAC driver included), each verified with suites on real, fuzzed and
-edge states and with hybrid runs that match runs without the C access for access. Its
-sound is compared with reference emulators (`docs/harness.md`, "Sound checks"). Current
-plan: [ROADMAP/2026-11-30](ROADMAP/2026-11-30/update-sound.md).
+matches its 68000 code access for access. Its two clients, decompilations of Sonic 1 and
+Sonic 2 kept in a separate private repository, have C for the whole of each game, the sound
+drivers included: each routine verified with suites on real, fuzzed and edge states, and whole
+runs that match runs of the original code access for access. Their sound is compared with
+reference emulators (`docs/harness.md`, "Sound checks"). Current plan:
+[ROADMAP/2026-12-22](ROADMAP/2026-12-22/).
+
+Runs on macOS (Apple silicon) and Linux (arm64 and x86-64; gcc or clang).
 
 ## Build
 

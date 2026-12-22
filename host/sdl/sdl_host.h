@@ -47,6 +47,9 @@ void     nmd_sdl_set_boxes(nmd_sdl *s, int (*boxes)(nmd_box *out, int max));   /
 void     nmd_sdl_set_two_players(nmd_sdl *s, bool (*two_players)(void));     /* nmd_game.two_players */
 void     nmd_sdl_set_menu_allowed(nmd_sdl *s, bool (*menu_allowed)(void));   /* nmd_game.menu_allowed */
 void     nmd_sdl_set_status_image(nmd_sdl *s, bool (*status_image)(uint32_t *argb, int max_w, int max_h, int *w, int *h));
+/* The defaults of what the window was opened with (a value other than its default is yellow in the
+ * menu); after nmd_sdl_set_options, which takes the values then in use for the defaults. */
+void     nmd_sdl_set_window_defaults(nmd_sdl *s, int scale, bool fullscreen, bool vsync, bool early_display);
 bool     nmd_sdl_quit_requested(const nmd_sdl *s);
 /* Settings kept between runs: keys "scale", "fullscreen", "vsync", "frame-delay",
  * "statistics", "slot" (nmd_sdl_setting_key(0..), NULL past the last), values as integers. */

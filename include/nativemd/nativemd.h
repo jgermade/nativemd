@@ -189,8 +189,24 @@ void     nmd_render_finish(void);   /* the engine calls it after each frame's di
  * sets it again as it runs).
  */
 void nmd_wide_blank(unsigned left, unsigned right);
-/* Those pixels in the backdrop's colour instead of black (a logo on a plain colour). */
-void nmd_wide_blank_backdrop(bool on);
+/*
+ * A picture option: a character's sprites, and those of an effect around it (a shield), stay behind
+ * the wall the character is behind: ranges[i] = { first, count }, entries of the sprite table (at
+ * most NMD_BEHIND_RANGES). x, y: the character's centre in the 320
+ * view; top, bottom: the character's own extent. In each column, where plane A in front (its
+ * priority bit, opaque) is NMD_BEHIND_MIN lines thick or more and goes past the character's end, those
+ * sprites are not drawn past it: they came out on its other side, as a loose piece. A thinner
+ * front (grass, a rail), a narrower one than NMD_BEHIND_WIDE columns (a flower, a post), or one
+ * the character comes out of too (past top or bottom), changes nothing. n 0: off.
+ */
+#define NMD_BEHIND_RANGES 4
+#define NMD_BEHIND_MIN 12
+#define NMD_BEHIND_WIDE 24
+void nmd_set_sprites_behind(const int (*ranges)[2], int n, int x, int y, int top, int bottom);
+
+/* Those pixels as the planes are at the 320 view's edge, line by line, instead of black, the sprites
+ * over them (a screen of plain colours and lines across: a logo). */
+void nmd_wide_extend(bool on);
 
 /* Between frames (e.g. from a host's menu): nmd_config.width (0 or 336-424; the picture's
  * width from the next frame) and early_display (the frame order from the next frame; each
