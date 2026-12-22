@@ -257,6 +257,69 @@ static bool st_tile(unsigned tile)
     return false;
 }
 
+/* ---- Sprites that stay behind a wall (nmd_set_sprites_behind; not state) ------------------ */
+#define BEHIND_REACH 40                                 /* pixels around the centre */
+static struct { int first, count, x, y, top, bottom; } behind;
+static int16_t behind_from[2 * BEHIND_REACH], behind_to[2 * BEHIND_REACH];     /* the lines shown, by column */
+static bool behind_ready;                               /* made for this frame */
+void nmd_set_sprites_behind(int first, int count, int x, int y, int top, int bottom)
+{
+    behind.first = first; behind.count = count;
+    behind.x = x; behind.y = y;
+    behind.top = top; behind.bottom = bottom;
+}
+static void behind_find(unsigned width)
+{
+    static bool front[2 * BEHIND_REACH][2 * BEHIND_REACH];     /* column, line */
+    static px a[NMD_FB_WIDTH];
+    int left = behind.x + (int)wide_off(width) - BEHIND_REACH, over = behind.y - BEHIND_REACH;
+    bool packed = line_packed;                          /* draw_plane's mark is the line's being drawn */
+    behind_ready = true;
+    for (int j = 0; j < 2 * BEHIND_REACH; j++) {
+        int y = over + j;
+        bool in = y >= 0 && y < (int)vdp_active_lines();
+        if (in) draw_plane((unsigned)y, 0, a, width);
+        for (int i = 0; i < 2 * BEHIND_REACH; i++) {
+            int x = left + i;
+            front[i][j] = in && x >= 0 && x < (int)width && a[x].col && a[x].pri && !a[x].tr;
+        }
+    }
+    line_packed = packed;
+    for (int i = 0; i < 2 * BEHIND_REACH; i++) {
+        behind_from[i] = -32768;
+        behind_to[i] = 32767;
+        for (int side = 0; side < 2; side++) {          /* down from the centre, then up */
+            int step = side ? -1 : 1, end = ((side ? behind.top : behind.bottom) - behind.y) * step;
+            for (int d = 0; d < BEHIND_REACH - 1;) {
+                int run = 0;
+                while (d + run < BEHIND_REACH - 1 && front[i][BEHIND_REACH + (d + run) * step]) run++;
+                if (run >= NMD_BEHIND_MIN && d <= end && d + run > end) {
+                    if (side) behind_from[i] = (int16_t)(behind.y - d - run + 1);
+                    else      behind_to[i] = (int16_t)(behind.y + d + run - 1);
+                    break;
+                }
+                d += run + 1;
+            }
+        }
+    }
+    for (int side = 0; side < 2; side++) {              /* a wall, or something narrow? */
+        int16_t *cut = side ? behind_from : behind_to, none = side ? -32768 : 32767;
+        for (int i = 0; i < 2 * BEHIND_REACH;) {
+            int n = 0;
+            while (i + n < 2 * BEHIND_REACH && cut[i + n] != none) n++;
+            for (int k = 0; k < n && n < NMD_BEHIND_WIDE; k++) cut[i + k] = none;
+            i += n + 1;
+        }
+    }
+}
+/* Whether the pixel at x (the picture's) of `line` is past the wall */
+static bool behind_hides(unsigned line, int x, unsigned width)
+{
+    if (!behind_ready) behind_find(width);
+    int i = x - (behind.x + (int)wide_off(width) - BEHIND_REACH);
+    return i >= 0 && i < 2 * BEHIND_REACH && ((int)line < behind_from[i] || (int)line > behind_to[i]);
+}
+
 static void draw_sprites(unsigned line, px *out, px *under, unsigned width)
 {
     if (ov_ranges && line < NMD_FB_HEIGHT) memset(ov_mask[line], 0, NMD_FB_WIDTH);
@@ -321,6 +384,7 @@ static void draw_sprites(unsigned line, px *out, px *under, unsigned width)
             if (xraw != 0) nonzero_x = true;
             unsigned sy = vline - (unsigned)y;
             unsigned row = (name & 0x1000) ? vcells * ch - 1 - sy : sy;
+            bool walled = behind.count && !il && (int)index >= behind.first && (int)index < behind.first + behind.count;
             for (unsigned sx = 0; sx < hcells * 8; sx++) {
                 if (counts) {
                     if (dots >= max_dots) { view_full = true; break; }   /* dot overflow */
@@ -329,6 +393,7 @@ static void draw_sprites(unsigned line, px *out, px *under, unsigned width)
                 if (masked) continue;
                 int x = (int)xraw - 128 + (int)sx + off;
                 if (x < 0 || x >= (int)width) continue;
+                if (walled && behind_hides(line, x, width)) continue;
                 px *dst = &out[x];
                 if (dst->col) {                         /* taken: below a translucent one only */
                     if (!under || !dst->tr || under[x].col) continue;
@@ -1175,6 +1240,7 @@ static void render_line(unsigned line, uint32_t *row)
 void vdp_render_line(unsigned line)
 {
     if (line >= NMD_FB_HEIGHT || NMD.cfg.no_render) return;
+    if (!line) behind_ready = false;
     il_line[line] = interlace && im2();
     if (il_line[line]) {
         field = 1;

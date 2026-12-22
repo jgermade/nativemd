@@ -340,6 +340,7 @@ static void run_one_frame(void)
             /* This frame's VBlank first, then the active display: the picture shows what
              * the VBlank just sent to the VDP (the console shows it in the next scanout).
              * The game's code and VINTs alternate exactly as in the contract's order. */
+            NMD.vdp.in_vblank = true;   /* as the last frame left it, but for a state taken in its middle */
             vblank_interrupt();
             vdp_frame(hint_dispatch);
         } else {

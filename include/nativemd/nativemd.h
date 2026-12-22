@@ -189,6 +189,19 @@ void     nmd_render_finish(void);   /* the engine calls it after each frame's di
  * sets it again as it runs).
  */
 void nmd_wide_blank(unsigned left, unsigned right);
+/*
+ * A picture option: `count` entries of the sprite table from `first` (an effect around a character:
+ * a shield) stay behind the wall the character is behind. x, y: the effect's centre in the 320
+ * view; top, bottom: the character's own extent. In each column, where plane A in front (its
+ * priority bit, opaque) covers the character's end for NMD_BEHIND_MIN lines or more, those
+ * sprites are not drawn past it: they came out on its other side, as a loose piece. A thinner
+ * front (grass, a rail), a narrower one than NMD_BEHIND_WIDE columns (a flower, a post), or one
+ * the character comes out of too, changes nothing. count 0: off.
+ */
+#define NMD_BEHIND_MIN 12
+#define NMD_BEHIND_WIDE 24
+void nmd_set_sprites_behind(int first, int count, int x, int y, int top, int bottom);
+
 /* Those pixels in the backdrop's colour instead of black (a logo on a plain colour). */
 void nmd_wide_blank_backdrop(bool on);
 
