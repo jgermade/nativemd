@@ -95,9 +95,15 @@ static px pack_pixel(const pack_entry *e, uint8_t pal, uint8_t p, uint8_t pri, u
  * Interlace mode 2 (register 12 bits 1-2 = 11: Sonic 2's two-player screens): 448 lines a
  * frame in two fields, cells 8x16, a pattern 64 bytes (tile n at n * 64), vertical scroll in
  * those lines, sprites' Y 10 bits from 256 and their cells 16 lines tall. The picture is the
- * even field: line L of the output is line 2L (half the vertical detail, no flicker). Art
- * packs (keyed on 32-byte patterns) are not applied in this mode.
+ * even field: line L of the output is line 2L (half the vertical detail, no flicker); with
+ * nmd_set_interlace, both: each line drawn twice, the odd field's into fb_odd, joined by
+ * finish(). Art packs (keyed on 32-byte patterns) are not applied in this mode.
  */
+static unsigned field;                                  /* the one being drawn: 0 even, 1 odd */
+static int interlace;                                   /* nmd_set_interlace */
+static unsigned interlace_lines;
+static bool il_line[NMD_FB_HEIGHT];                     /* drawn in both fields */
+static uint32_t fb_odd[NMD_FB_WIDTH * NMD_FB_HEIGHT];
 static bool im2(void) { return (V.reg[12] & 6) == 6; }
 
 static uint8_t pattern_pixel_im2(unsigned tile, unsigned row, unsigned col)
@@ -144,7 +150,7 @@ static void draw_plane(unsigned line, int which, px *out, unsigned width)
     bool cols = (V.reg[11] & 4) != 0;                   /* two-cell vertical scroll */
     bool il = im2();                                    /* cells 8x16, lines doubled */
     unsigned csh = il ? 4 : 3, cmask = il ? 15 : 7, vmask = il ? 0x7FF : 0x3FF;
-    unsigned vline = il ? line * 2 : line;
+    unsigned vline = il ? line * 2 + field : line;
     unsigned wmask = w * 8 - 1, hmask = (h * 8 << (il ? 1 : 0)) - 1, vs = V.vsram[which] & vmask;
     unsigned off = wide_off(width);
     bool pack = nmd_pack_active() && !il;
@@ -194,8 +200,8 @@ static void draw_window(unsigned line, px *a, unsigned width)
         unsigned wx = x - off;
         bool col_in = right ? wx >= hp : wx < hp;
         if (!row_in && !col_in) continue;
-        if (im2()) {                                    /* 8x16 cells, the even field */
-            unsigned vl = line * 2;
+        if (im2()) {                                    /* 8x16 cells */
+            unsigned vl = line * 2 + field;
             uint16_t name = be16(V.vram + ((base + ((vl >> 4) * w + (wx >> 3)) * 2) & 0xFFFF));
             unsigned row = (name & 0x1000) ? 15 - (vl & 15) : (vl & 15);
             unsigned col = (name & 0x0800) ? 7 - (wx & 7) : (wx & 7);
@@ -265,8 +271,8 @@ static void draw_sprites(unsigned line, px *out, px *under, unsigned width)
     bool view_full = false;                             /* the line's limits reached */
     int off = (int)wide_off(width);                     /* a wide picture: the view's offset */
     unsigned index = 0, on_line = 0, dots = 0;
-    bool il = im2();                                    /* interlace mode 2: the even field */
-    unsigned vline = il ? line * 2 : line, ch = il ? 16 : 8;
+    bool il = im2();                                    /* interlace mode 2: one field */
+    unsigned vline = il ? line * 2 + field : line, ch = il ? 16 : 8;
     bool nonzero_x = false, masked = false, pack = nmd_pack_active() && !il;
     memset(out, 0, width * sizeof *out);
     /* Smoothing's elements: an object's pieces are consecutive in the link order and touch or
@@ -422,7 +428,9 @@ unsigned nmd_get_fit_width(void) { return fit_width; }
 static void finish(void);
 void nmd_render_again(void)
 {
-    for (unsigned line = 0; line < vdp_active_lines(); line++) vdp_render_line(line);
+    /* A split screen (interlaced: Sonic 2's two players) changes the scrolling and the sprites
+     * at its middle, gone from the VDP by now: its lines as they were drawn. */
+    if (!im2()) for (unsigned line = 0; line < vdp_active_lines(); line++) vdp_render_line(line);
     finish();
 }
 void nmd_set_early_display(bool on) { NMD.cfg.early_display = on; }
@@ -433,6 +441,8 @@ void nmd_wide_blank(unsigned left, unsigned right)
     NMD.wide_blank[0] = left;
     NMD.wide_blank[1] = right;
 }
+static bool blank_backdrop;                             /* not state */
+void nmd_wide_blank_backdrop(bool on) { blank_backdrop = on; }
 
 /* ---- Smoothing (a picture option, not the VDP: nmd_set_smoothing) ----------------------
  * Each element of the picture (plane B, plane A, the window, each sprite) smoothed on its
@@ -929,11 +939,49 @@ static bool ml_pixel(int l, unsigned x, unsigned y, lp *m)
     return false;
 }
 
+/* Both fields in one picture (nmd_set_interlace), if a line was drawn so: 448 lines, or the two
+ * halves of the screen side by side. No smoothing then. Lines not interlaced: twice. */
+static uint32_t il_fb[NMD_INTERLACE_WIDTH * NMD_FB_HEIGHT * 2];
+static unsigned il_w, il_h, il_view_w, il_view_h;       /* its size (0: none), the size it stands for */
+static bool join_fields(void)
+{
+    il_w = 0;
+    unsigned lines = vdp_active_lines(), width = vdp_width();
+    if (lines > NMD_FB_HEIGHT) lines = NMD_FB_HEIGHT;
+    bool any = false;
+    for (unsigned y = 0; y < lines && interlace; y++) any |= il_line[y];
+    if (!any || NMD.cfg.no_render) return false;
+    bool sides = interlace == NMD_INTERLACE_SIDES && width <= 320;
+    unsigned shown = sides && interlace_lines && interlace_lines < lines ? interlace_lines : lines;
+    for (unsigned y = 0; y < lines * 2; y++) {
+        const uint32_t *from = (y & 1 && il_line[y / 2] ? fb_odd : nmd_fb) + y / 2 * NMD_FB_WIDTH;
+        uint32_t *to = il_fb + (sides ? y % lines : y) * NMD_INTERLACE_WIDTH;
+        if (sides && y >= lines) to += width + NMD_INTERLACE_GAP;
+        else for (unsigned x = width; sides && x < width + NMD_INTERLACE_GAP; x++) to[x] = 0xFF000000u;
+        memcpy(to, from, width * sizeof *to);
+    }
+    il_w = il_view_w = sides ? width * 2 + NMD_INTERLACE_GAP : width;
+    il_h = sides ? shown : lines * 2;
+    il_view_h = shown;
+    return true;
+}
+void nmd_set_interlace(int mode, unsigned lines)
+{
+    interlace = mode >= 0 && mode <= NMD_INTERLACE_SIDES ? mode : 0;
+    interlace_lines = lines;
+}
+int nmd_get_interlace(void) { return interlace; }
+void nmd_framebuffer_view(int *width, int *height)
+{
+    if (width) *width = (int)(il_w ? il_view_w : vdp_width());
+    if (height) *height = (int)(il_w ? il_view_h : vdp_active_lines());
+}
+
 /* The finished picture with smoothing: soft edges at 1x, or the scaled picture. */
 static void finish(void)
 {
     hi_scale = 1;
-    if (!smoothing || NMD.cfg.no_render) return;
+    if (join_fields() || !smoothing || NMD.cfg.no_render) return;
     unsigned width = vdp_width(), lines = vdp_active_lines();
     if (lines > NMD_FB_HEIGHT) lines = NMD_FB_HEIGHT;
     find_edges(width, lines);
@@ -1055,6 +1103,12 @@ void nmd_render_finish(void) { finish(); }
 
 const uint32_t *render_picture(int *width, int *height, unsigned *stride)
 {
+    if (il_w) {
+        if (width) *width = (int)il_w;
+        if (height) *height = (int)il_h;
+        if (stride) *stride = NMD_INTERLACE_WIDTH;
+        return il_fb;
+    }
     if (hi_scale > 1) {
         if (width) *width = (int)hi_width;
         if (height) *height = (int)hi_height;
@@ -1068,10 +1122,8 @@ const uint32_t *render_picture(int *width, int *height, unsigned *stride)
 }
 unsigned nmd_get_render_scale(void) { return hi_scale; }
 
-void vdp_render_line(unsigned line)
+static void render_line(unsigned line, uint32_t *row)
 {
-    if (line >= NMD_FB_HEIGHT || NMD.cfg.no_render) return;
-    uint32_t *row = nmd_fb + line * NMD_FB_WIDTH;
     unsigned width = vdp_width();
     uint32_t backdrop = rgb(V.cram[V.reg[7] & 0x3F]);
     lay_kind[line] = 1;
@@ -1091,7 +1143,7 @@ void vdp_render_line(unsigned line)
     draw_plane(line, 0, a, width);
     draw_window(line, a, width);
     draw_sprites(line, s, pack ? s2 : NULL, width);
-    if (smoothing) keep_layers(line, width, b, a, s, pack ? s2 : NULL, backdrop);
+    if (smoothing && !field) keep_layers(line, width, b, a, s, pack ? s2 : NULL, backdrop);
     lay_hblend[line] = false;
     if (pack && line_packed) lay_hblend[line] = compose_blended(row, width, a, b, s, s2, backdrop, smoothing ? lay_fx[line] : NULL);
     else for (unsigned x = 0; x < width; x++) {
@@ -1108,8 +1160,9 @@ void vdp_render_line(unsigned line)
     unsigned side = wide_off(width);                    /* past the ends: black */
     unsigned bl = NMD.wide_blank[0] < side ? NMD.wide_blank[0] : side;
     unsigned br = NMD.wide_blank[1] < side ? NMD.wide_blank[1] : side;
-    for (unsigned x = 0; x < bl; x++) row[x] = 0xFF000000u;
-    for (unsigned x = width - br; x < width; x++) row[x] = 0xFF000000u;
+    uint32_t blank = blank_backdrop ? backdrop : 0xFF000000u;
+    for (unsigned x = 0; x < bl; x++) row[x] = blank;
+    for (unsigned x = width - br; x < width; x++) row[x] = blank;
     if ((V.reg[0] & 0x20) && width <= 320) {            /* left column blank (not in a wide picture) */
         for (unsigned x = 0; x < 8; x++) row[x] = backdrop;
         if (bl < 8) bl = 8;
@@ -1117,4 +1170,16 @@ void vdp_render_line(unsigned line)
     lay_blank[line][0] = (uint16_t)bl;                  /* smoothing: these columns as drawn */
     lay_blank[line][1] = (uint16_t)br;
     for (unsigned x = width; x < NMD_FB_WIDTH; x++) row[x] = 0xFF000000u;
+}
+
+void vdp_render_line(unsigned line)
+{
+    if (line >= NMD_FB_HEIGHT || NMD.cfg.no_render) return;
+    il_line[line] = interlace && im2();
+    if (il_line[line]) {
+        field = 1;
+        render_line(line, fb_odd + line * NMD_FB_WIDTH);
+        field = 0;
+    }
+    render_line(line, nmd_fb + line * NMD_FB_WIDTH);
 }

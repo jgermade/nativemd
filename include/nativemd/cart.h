@@ -168,6 +168,9 @@ typedef struct nmd_game {
      * screen nor a demo); while it may not, Start goes to the game (Esc and a controller's Back
      * open the menu all the same). Reads only; NULL: always. */
     bool             (*menu_allowed)(void);
+    /* Whether two people play now (Sonic 2's two-player game): a host then shares the keyboard
+     * between them. Reads only; NULL: never. */
+    bool             (*two_players)(void);
     /* The collision boxes now (Sonic 1: Sonic's and those of the objects he can touch), for
      * a host's "Collision boxes" view: up to max into out; returns how many. Reads only;
      * NULL: none (the host offers no such view). */

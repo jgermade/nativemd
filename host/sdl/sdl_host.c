@@ -83,7 +83,7 @@ struct nmd_sdl {
     SDL_Window         *window;
     SDL_Renderer       *renderer;
     SDL_Texture        *texture;
-    SDL_GameController *pad;
+    SDL_GameController *pad[2];              /* the players' (NULL: none) */
     int                 tex_w, tex_h;    /* the picture at the console's size (logical) */
     int                 tx_w, tx_h;      /* the texture's (the picture as given: x a smoothing scale) */
     double              frame_s;     /* seconds per frame */
@@ -127,6 +127,7 @@ struct nmd_sdl {
     unsigned            unwaited_streak;     /* frames in a row well inside the period */
     /* The menu. */
     bool                menu_open, suppress_pad;
+    bool                suppress_pad2;       /* the second player's, the same */
     int                 hud_mode;            /* the menu's Statistics: 0 off, 1 compact, 2 full */
     bool                menu_bar;            /* the selected option alone, at the bottom */
     int                 menu_page;           /* 0 the main page, 1 graphic options, 2 mods */
@@ -165,12 +166,15 @@ struct nmd_sdl {
     hud_font           *font_live;           /* the game's lives at the top right (no status image) */
     bool              (*status_image)(uint32_t *argb, int max_w, int max_h, int *w, int *h);
     bool              (*menu_allowed)(void);   /* Start opens the menu now, else it is the game's (NULL: always) */
+    bool              (*two_players)(void);    /* two play now (NULL: never) */
     int               (*boxes)(nmd_box *out, int max);   /* the game's collision boxes (NULL: none) */
     bool                show_boxes;          /* the collision boxes drawn on the picture (H) */
     int                 confirm;             /* a slot's load ('l') or save ('s') waiting for A; 0 none */
     bool                bar_live;            /* the bar shown while the game runs (START in the bar) */
     SDL_Texture        *status_tex;          /* the game's status as it draws it, read when the menu opens */
     int                 status_w, status_h;
+    SDL_Texture        *even_tex;            /* copy_even's */
+    int                 even_w, even_h;
     SDL_Texture        *live_icon;
     int                 live_w, live_h;
     uint64_t            menu_t0;             /* the menu (or its page) shown since: its animation */
@@ -391,15 +395,22 @@ static void toggle_fullscreen(nmd_sdl *s)
     SDL_SetWindowFullscreen(s->window, s->fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
 }
 
-static void open_first_pad(nmd_sdl *s)
+/* The controllers, as they come: the first is player 1's, the next one player 2's. */
+static void open_pads(nmd_sdl *s)
 {
-    if (s->pad) return;
-    for (int i = 0; i < SDL_NumJoysticks(); i++)
-        if (SDL_IsGameController(i) && (s->pad = SDL_GameControllerOpen(i))) {
-            fprintf(stderr, "nativemd: controller: %s\n", SDL_GameControllerName(s->pad));
-            return;
-        }
+    for (int i = 0; i < SDL_NumJoysticks(); i++) {
+        if (!SDL_IsGameController(i)) continue;
+        SDL_GameController *c = SDL_GameControllerFromInstanceID(SDL_JoystickGetDeviceInstanceID(i));
+        if (c && (c == s->pad[0] || c == s->pad[1])) continue;
+        int p = !s->pad[0] ? 0 : !s->pad[1] ? 1 : -1;
+        if (p < 0) return;
+        if ((s->pad[p] = SDL_GameControllerOpen(i)))
+            fprintf(stderr, "nativemd: controller, player %d: %s\n", p + 1, SDL_GameControllerName(s->pad[p]));
+    }
 }
+
+/* Two play now (nmd_game.two_players): the keyboard is shared, its keys not the host's. */
+static bool two_players(const nmd_sdl *s) { return s->two_players && s->two_players(); }
 
 /* ---- The menu ------------------------------------------------------------------------ */
 enum { M_CONTINUE, M_SCALE, M_FULLSCREEN, M_VSYNC, M_DELAY, M_EARLY, M_STATS, M_OPTION, M_QUIT, M_HEADER,
@@ -498,10 +509,10 @@ static void thumb_write(nmd_sdl *s, int slot)
     int w, h;
     const uint32_t *fb = nmd_framebuffer(&w, &h);
     unsigned stride = nmd_framebuffer_stride();
-    int k = (int)nmd_get_render_scale();
-    if (k < 1) k = 1;
+    int vw, vh;
+    nmd_framebuffer_view(&vw, &vh);
     if (!fb || w <= 0 || h <= 0) return;
-    int cw = w / k > 320 ? 320 * k : w, x0 = (w - cw) / 2;   /* the middle 320 of a wide one */
+    int cw = vw > 320 && vw <= (int)NMD_WIDTH_MAX ? 320 * (w / vw) : w, x0 = (w - cw) / 2;   /* the middle 320 of a wide one */
     char path[1100], name[64] = "";
     if (s->place) s->place(name, sizeof name);
     thumb_path(s, slot, path, sizeof path);
@@ -1423,11 +1434,11 @@ static void handle_events(nmd_sdl *s)
             else if ((e.key.keysym.sym == SDLK_RETURN || e.key.keysym.sym == SDLK_KP_ENTER) &&
                      (e.key.keysym.mod & (KMOD_ALT | KMOD_GUI)))
                 toggle_fullscreen(s);                   /* Alt+Enter (Cmd+Enter on macOS) */
-            else if (e.key.keysym.sym == SDLK_p) s->paused = !s->paused;
-            else if (e.key.keysym.sym == SDLK_h && s->boxes) s->show_boxes = !s->show_boxes;   /* collision boxes */
+            else if (e.key.keysym.sym == SDLK_p && (s->paused || !two_players(s))) s->paused = !s->paused;   /* two: the game's Start */
+            else if (e.key.keysym.sym == SDLK_h && s->boxes && !two_players(s)) s->show_boxes = !s->show_boxes;   /* collision boxes */
             else if ((e.key.keysym.sym == SDLK_F5 || e.key.keysym.sym == SDLK_F9) && s->save_base[0])
                 savestate(s, e.key.keysym.sym == SDLK_F9);  /* the current slot */
-            else if (e.key.keysym.sym == SDLK_f && hud_on()) s->fd_on = !s->fd_on;   /* frame delay */
+            else if (e.key.keysym.sym == SDLK_f && hud_on() && !two_players(s)) s->fd_on = !s->fd_on;   /* frame delay */
             else if (e.key.keysym.sym == SDLK_m) {
                 s->muted = !s->muted;
                 if (s->audio && s->muted) SDL_ClearQueuedAudio(s->audio);
@@ -1460,13 +1471,14 @@ static void handle_events(nmd_sdl *s)
             default: break;
             }
             break;
-        case SDL_CONTROLLERDEVICEADDED: open_first_pad(s); break;
+        case SDL_CONTROLLERDEVICEADDED: open_pads(s); break;
         case SDL_CONTROLLERDEVICEREMOVED:
-            if (s->pad && !SDL_GameControllerGetAttached(s->pad)) {
-                SDL_GameControllerClose(s->pad);
-                s->pad = NULL;
-                open_first_pad(s);
-            }
+            for (int p = 0; p < 2; p++)                 /* the other player keeps theirs */
+                if (s->pad[p] && !SDL_GameControllerGetAttached(s->pad[p])) {
+                    SDL_GameControllerClose(s->pad[p]);
+                    s->pad[p] = NULL;
+                }
+            open_pads(s);
             break;
         }
     }
@@ -1488,10 +1500,10 @@ static unsigned fit_width(const nmd_sdl *s)
  * it (blur_dim) is set from its mean luma: 47% for a usual picture, more for a bright one
  * (a white flash, a special stage), so the menu's backdrop stays as dark and as muted
  * whatever is playing. */
-static void draw_blur(nmd_sdl *s, const uint32_t *argb, int width, int height, int k)
+static void draw_blur(nmd_sdl *s, const uint32_t *argb, int width, int height, int w1, int h1)
 {
     unsigned stride = nmd_framebuffer_stride();
-    int bw = width / k / 4, bh = height / k / 4, f = 4 * k;
+    int bw = w1 / 4, bh = h1 / 4, kx = width / w1, ky = height / h1;
     if (bw < 1 || bh < 1) return;
     if (bw != s->blur_w || bh != s->blur_h || !s->blur_tex) {
         if (s->blur_tex) SDL_DestroyTexture(s->blur_tex);
@@ -1501,14 +1513,14 @@ static void draw_blur(nmd_sdl *s, const uint32_t *argb, int width, int height, i
         s->blur_w = bw;
         s->blur_h = bh;
     }
-    static float img[2][(NMD_WIDTH_MAX / 4 + 2) * (240 / 4 + 2)][3];
-    if (bw > NMD_WIDTH_MAX / 4 + 2 || bh > 240 / 4 + 2) return;
+    static float img[2][(NMD_INTERLACE_WIDTH / 4 + 2) * (240 / 4 + 2)][3];
+    if (bw > NMD_INTERLACE_WIDTH / 4 + 2 || bh > 240 / 4 + 2) return;
     for (int y = 0; y < bh; y++)
         for (int x = 0; x < bw; x++) {
             float sum[3] = { 0, 0, 0 };
-            for (int j = 0; j < f; j += k)              /* every console pixel of the block */
-                for (int i = 0; i < f; i += k) {
-                    uint32_t c = argb[(size_t)(y * f + j) * stride + (unsigned)(x * f + i)];
+            for (int j = 0; j < 4; j++)                 /* every console pixel of the block */
+                for (int i = 0; i < 4; i++) {
+                    uint32_t c = argb[(size_t)((y * 4 + j) * ky) * stride + (unsigned)((x * 4 + i) * kx)];
                     sum[0] += (float)(c >> 16 & 255); sum[1] += (float)(c >> 8 & 255); sum[2] += (float)(c & 255);
                 }
             for (int c = 0; c < 3; c++) img[0][y * bw + x][c] = sum[c] / 16.0f;
@@ -1593,15 +1605,40 @@ static void draw_boxes(nmd_sdl *s, int w1, int h1)
     SDL_RenderSetLogicalSize(r, lw, h1);
 }
 
+/* The texture to dst when its lines do not fit the window's a whole number of times (448 in
+ * 1120): enlarged past it with whole pixels, then drawn at its size with linear filtering, so
+ * that no line is thicker than another. */
+static void copy_even(nmd_sdl *s, const SDL_Rect *src, const SDL_Rect *dst)
+{
+    SDL_Renderer *r = s->renderer;
+    float sx, sy;
+    SDL_RenderGetScale(r, &sx, &sy);
+    int pw = (int)((float)dst->w * sx + 0.5f), ph = (int)((float)dst->h * sy + 0.5f);
+    int w = (pw + src->w - 1) / src->w * src->w, h = (ph + src->h - 1) / src->h * src->h;
+    if (w == pw && h == ph) { SDL_RenderCopy(r, s->texture, src, dst); return; }
+    if (!s->even_tex || w != s->even_w || h != s->even_h) {
+        if (s->even_tex) SDL_DestroyTexture(s->even_tex);
+        s->even_tex = SDL_CreateTexture(r, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, w, h);
+        if (s->even_tex) SDL_SetTextureScaleMode(s->even_tex, SDL_ScaleModeLinear);
+        s->even_w = w;
+        s->even_h = h;
+    }
+    if (!s->even_tex || SDL_SetRenderTarget(r, s->even_tex) != 0) { SDL_RenderCopy(r, s->texture, src, dst); return; }
+    SDL_RenderCopy(r, s->texture, src, NULL);
+    SDL_SetRenderTarget(r, NULL);                       /* the logical size and viewport come back */
+    SDL_RenderCopy(r, s->even_tex, NULL, dst);
+}
+
 static void draw(nmd_sdl *s, const uint32_t *argb, int width, int height)
 {
     unsigned fit = fit_width(s);
     nmd_set_fit_width(fit);
     /* width x height: the picture as given (a smoothing scale k makes it k times the
-     * console's); tex_w x tex_h: the console's size (the logical size, the menu's). */
-    int k = (int)nmd_get_render_scale();
-    if (k < 1) k = 1;
-    int w1 = width / k, h1 = height / k;
+     * console's, both fields of an interlaced one twice its lines); tex_w x tex_h: the
+     * console's size (the logical size, the menu's). */
+    int w1, h1;
+    nmd_framebuffer_view(&w1, &h1);
+    bool sides = w1 > (int)NMD_WIDTH_MAX;               /* two views side by side: the window as it is */
     if (width != s->tx_w || height != s->tx_h) {
         if (s->texture) SDL_DestroyTexture(s->texture);
         s->texture = SDL_CreateTexture(s->renderer, SDL_PIXELFORMAT_ARGB8888,
@@ -1611,7 +1648,7 @@ static void draw(nmd_sdl *s, const uint32_t *argb, int width, int height)
     }
     if (w1 != s->tex_w || h1 != s->tex_h) {
         int ks = s->tex_w ? window_scale(s) : 0;         /* a new width (widescreen): the same scale */
-        bool wider = s->tex_w && (w1 > 320 ? w1 : 320) != (s->tex_w > 320 ? s->tex_w : 320) &&
+        bool wider = s->tex_w && !sides && s->tex_w <= (int)NMD_WIDTH_MAX && (w1 > 320 ? w1 : 320) != (s->tex_w > 320 ? s->tex_w : 320) &&
                      (unsigned)(w1 > 320 ? w1 : 320) != fit;   /* not when it follows the window */
         s->tex_w = w1;
         s->tex_h = h1;
@@ -1623,8 +1660,9 @@ static void draw(nmd_sdl *s, const uint32_t *argb, int width, int height)
     SDL_RenderClear(s->renderer);
     int lw = w1 > 320 ? w1 : 320;
     SDL_Rect src = { 0, 0, width, height }, dst = { 0, 0, lw, h1 };
-    SDL_RenderCopy(s->renderer, s->texture, &src, &dst);
-    if (s->show_boxes && s->boxes && (!s->menu_open || s->bar_live)) draw_boxes(s, w1, h1);
+    if (height / h1 == 2 && width == w1) copy_even(s, &src, &dst);
+    else SDL_RenderCopy(s->renderer, s->texture, &src, &dst);
+    if (s->show_boxes && s->boxes && !sides && (!s->menu_open || s->bar_live)) draw_boxes(s, w1, h1);
     float pb = s->menu_open && s->menu_page ? bar_progress(s) : 0, fade = 0;
     if (s->menu_open && pb < 1)                         /* the overlay fading in (out into the bar) */
         fade = ease(open_age(s), 0, 0.25) * (1 - pb);
@@ -1635,7 +1673,7 @@ static void draw(nmd_sdl *s, const uint32_t *argb, int width, int height)
     }
     if (fade > 0) {                                     /* behind the menu: the picture blurred, */
         s->blur_dim = 120.0f / 255.0f;                  /* draw_blur sets it from the picture */
-        draw_blur(s, argb, width, height, k);
+        draw_blur(s, argb, width, height, w1, h1);
         if (s->blur_tex) {                              /* zooming out to rest as it comes in */
             float z = 1 + 0.06f * (1 - fade);
             SDL_FRect zd = { (float)lw * (1 - z) / 2, (float)h1 * (1 - z) / 2, (float)lw * z, (float)h1 * z };
@@ -1925,42 +1963,71 @@ static void open_audio(nmd_sdl *s)
     SDL_PauseAudioDevice(s->audio, 0);
 }
 
+/* The keyboard as a pad: the game's only player, or in a two-player game (nmd_game.two_players)
+ * each at a side, the buttons at the left hand and the directions at the right one. By place
+ * on the keyboard, as a US one names it. *start apart: the menu's for the first player. */
+static uint16_t keyboard_pad(int player, bool two, bool *start)
+{
+    static const struct { uint8_t key; uint16_t button; } keys[3][10] = {
+        { { SDL_SCANCODE_UP, NMD_PAD_UP }, { SDL_SCANCODE_DOWN, NMD_PAD_DOWN }, { SDL_SCANCODE_LEFT, NMD_PAD_LEFT },
+          { SDL_SCANCODE_RIGHT, NMD_PAD_RIGHT }, { SDL_SCANCODE_A, NMD_PAD_A }, { SDL_SCANCODE_S, NMD_PAD_B },
+          { SDL_SCANCODE_D, NMD_PAD_C }, { SDL_SCANCODE_Z, NMD_PAD_X }, { SDL_SCANCODE_X, NMD_PAD_Y },
+          { SDL_SCANCODE_C, NMD_PAD_Z } },              /* X, Y, Z: io.c has no 6-button protocol yet */
+        { { SDL_SCANCODE_R, NMD_PAD_UP }, { SDL_SCANCODE_F, NMD_PAD_DOWN }, { SDL_SCANCODE_D, NMD_PAD_LEFT },
+          { SDL_SCANCODE_G, NMD_PAD_RIGHT }, { SDL_SCANCODE_Q, NMD_PAD_A }, { SDL_SCANCODE_A, NMD_PAD_B },
+          { SDL_SCANCODE_Z, NMD_PAD_C }, { SDL_SCANCODE_W, NMD_PAD_X }, { SDL_SCANCODE_S, NMD_PAD_Y },
+          { SDL_SCANCODE_X, NMD_PAD_Z } },
+        { { SDL_SCANCODE_UP, NMD_PAD_UP }, { SDL_SCANCODE_DOWN, NMD_PAD_DOWN }, { SDL_SCANCODE_LEFT, NMD_PAD_LEFT },
+          { SDL_SCANCODE_RIGHT, NMD_PAD_RIGHT }, { SDL_SCANCODE_J, NMD_PAD_A }, { SDL_SCANCODE_K, NMD_PAD_B },
+          { SDL_SCANCODE_L, NMD_PAD_C }, { SDL_SCANCODE_U, NMD_PAD_X }, { SDL_SCANCODE_I, NMD_PAD_Y },
+          { SDL_SCANCODE_O, NMD_PAD_Z } },
+    };
+    if (player && !two) return 0;
+    const uint8_t *k = SDL_GetKeyboardState(NULL);
+    uint16_t b = 0;
+    for (int i = 0; i < 10; i++)
+        if (k[keys[two ? 1 + player : 0][i].key]) b |= keys[two ? 1 + player : 0][i].button;
+    bool fullscreen_combo = (SDL_GetModState() & (KMOD_ALT | KMOD_GUI)) != 0;
+    if (two && !player) *start |= k[SDL_SCANCODE_1] != 0;
+    else *start |= (k[SDL_SCANCODE_RETURN] || k[SDL_SCANCODE_KP_ENTER]) && !fullscreen_combo;
+    return b;
+}
+
+static uint16_t controller_pad(SDL_GameController *c, bool *start)
+{
+    static const struct { SDL_GameControllerButton from; uint16_t button; } map[] = {
+        { SDL_CONTROLLER_BUTTON_DPAD_UP, NMD_PAD_UP }, { SDL_CONTROLLER_BUTTON_DPAD_DOWN, NMD_PAD_DOWN },
+        { SDL_CONTROLLER_BUTTON_DPAD_LEFT, NMD_PAD_LEFT }, { SDL_CONTROLLER_BUTTON_DPAD_RIGHT, NMD_PAD_RIGHT },
+        { SDL_CONTROLLER_BUTTON_A, NMD_PAD_A }, { SDL_CONTROLLER_BUTTON_B, NMD_PAD_B },
+        { SDL_CONTROLLER_BUTTON_X, NMD_PAD_C }, { SDL_CONTROLLER_BUTTON_Y, NMD_PAD_Y },
+        { SDL_CONTROLLER_BUTTON_LEFTSHOULDER, NMD_PAD_X }, { SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, NMD_PAD_Z },
+        { SDL_CONTROLLER_BUTTON_BACK, NMD_PAD_MODE },
+    };
+    if (!c) return 0;
+    const int dead = 12000;
+    int ax = SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_LEFTX);
+    int ay = SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_LEFTY);
+    uint16_t b = (uint16_t)((ay < -dead ? NMD_PAD_UP : ay > dead ? NMD_PAD_DOWN : 0) |
+                            (ax < -dead ? NMD_PAD_LEFT : ax > dead ? NMD_PAD_RIGHT : 0));
+    for (size_t i = 0; i < sizeof map / sizeof *map; i++)
+        if (SDL_GameControllerGetButton(c, map[i].from)) b |= map[i].button;
+    if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_START)) *start = true;
+    return b;
+}
+
 static uint16_t poll_pad(void *user, int port, uint64_t frame)
 {
     (void)frame;
     nmd_sdl *s = user;
-    if (port != 0 || (s->menu_open && !s->bar_live)) return 0;
-    const uint8_t *k = SDL_GetKeyboardState(NULL);
-    uint16_t b = 0;
-    if (k[SDL_SCANCODE_UP])    b |= NMD_PAD_UP;
-    if (k[SDL_SCANCODE_DOWN])  b |= NMD_PAD_DOWN;
-    if (k[SDL_SCANCODE_LEFT])  b |= NMD_PAD_LEFT;
-    if (k[SDL_SCANCODE_RIGHT]) b |= NMD_PAD_RIGHT;
-    if (k[SDL_SCANCODE_A]) b |= NMD_PAD_A;
-    if (k[SDL_SCANCODE_S]) b |= NMD_PAD_B;
-    if (k[SDL_SCANCODE_D]) b |= NMD_PAD_C;
-    if (k[SDL_SCANCODE_Z]) b |= NMD_PAD_X;               /* 6-button pad (not yet seen by games: */
-    if (k[SDL_SCANCODE_X]) b |= NMD_PAD_Y;               /* io.c has no 6-button protocol yet) */
-    if (k[SDL_SCANCODE_C]) b |= NMD_PAD_Z;
-    bool fullscreen_combo = (SDL_GetModState() & (KMOD_ALT | KMOD_GUI)) != 0;
-    bool start = (k[SDL_SCANCODE_RETURN] || k[SDL_SCANCODE_KP_ENTER]) && !fullscreen_combo;
-    if (s->pad) {
-        SDL_GameController *c = s->pad;
-        const int dead = 12000;
-        int ax = SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_LEFTX);
-        int ay = SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_LEFTY);
-        if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_DPAD_UP) || ay < -dead)    b |= NMD_PAD_UP;
-        if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_DPAD_DOWN) || ay > dead)   b |= NMD_PAD_DOWN;
-        if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_DPAD_LEFT) || ax < -dead)  b |= NMD_PAD_LEFT;
-        if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_DPAD_RIGHT) || ax > dead)  b |= NMD_PAD_RIGHT;
-        if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_A)) b |= NMD_PAD_A;
-        if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_B)) b |= NMD_PAD_B;
-        if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_X)) b |= NMD_PAD_C;
-        if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_Y)) b |= NMD_PAD_Y;
-        if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_LEFTSHOULDER)) b |= NMD_PAD_X;
-        if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)) b |= NMD_PAD_Z;
-        if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_BACK)) b |= NMD_PAD_MODE;
-        if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_START)) start = true;
+    if (port < 0 || port > 1) return 0;
+    if (s->menu_open && !s->bar_live) { s->suppress_pad2 = true; return 0; }
+    bool start = false;
+    uint16_t b = keyboard_pad(port, two_players(s), &start);
+    b |= controller_pad(s->pad[port], &start);
+    if (port == 1) {                                    /* the second player: Start is the game's */
+        if (start) b |= NMD_PAD_START;
+        if (!b) s->suppress_pad2 = false;               /* after the menu: until all released */
+        return s->suppress_pad2 ? 0 : b;
     }
     /* Start (Enter) and the menu. "hold START": held half a second it opens the menu (the
      * game never sees it); let go sooner, the game gets Start for 4 frames from then.
@@ -2042,7 +2109,7 @@ nmd_sdl *nmd_sdl_open(const char *title, const char *region, int scale, bool ful
     s->vsync = vsync;
     update_vsync(s);
     if (fullscreen) toggle_fullscreen(s);
-    open_first_pad(s);
+    open_pads(s);
     open_audio(s);
     s->fd_margin_ms = 2.0;
     const char *fd = getenv("NMD_FRAME_DELAY");
@@ -2121,6 +2188,7 @@ void nmd_sdl_set_options(nmd_sdl *s, const nmd_option *options, size_t count)
 void nmd_sdl_set_place(nmd_sdl *s, void (*place)(char *out, size_t size)) { s->place = place; }
 void nmd_sdl_set_counters(nmd_sdl *s, int (*counters)(nmd_counter *out, int max)) { s->counters = counters; }
 void nmd_sdl_set_boxes(nmd_sdl *s, int (*boxes)(nmd_box *out, int max)) { s->boxes = boxes; }
+void nmd_sdl_set_two_players(nmd_sdl *s, bool (*two)(void)) { s->two_players = two; }
 void nmd_sdl_set_menu_allowed(nmd_sdl *s, bool (*allowed)(void)) { s->menu_allowed = allowed; }
 void nmd_sdl_set_status_image(nmd_sdl *s, bool (*status_image)(uint32_t *argb, int max_w, int max_h, int *w, int *h))
 {
@@ -2171,7 +2239,7 @@ void nmd_sdl_close(nmd_sdl *s)
         fprintf(stderr, "nativemd: audio: %u gap(s) (queue ran dry), %u drop(s) (too deep); "
                         "queue aimed at %.0f ms at the end, device buffer %u samples at %u Hz\n",
                 s->audio_dry, s->audio_dropped, s->audio_target_s * 1000, s->audio_device_samples, s->audio_rate);
-    if (s->pad) SDL_GameControllerClose(s->pad);
+    for (int p = 0; p < 2; p++) if (s->pad[p]) SDL_GameControllerClose(s->pad[p]);
     if (s->audio) SDL_CloseAudioDevice(s->audio);
     free(s->abuf);
     hud_font_free(s->font);
