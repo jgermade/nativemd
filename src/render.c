@@ -260,12 +260,13 @@ static bool st_tile(unsigned tile)
 /* ---- Sprites that stay behind a wall (nmd_set_sprites_behind; not state) ------------------ */
 #define BEHIND_REACH 40                                 /* lines above and below the centre */
 #define BEHIND_SIDES 64                                 /* columns: a wall's edge at the effect's still has its width */
-static struct { int first, count, x, y, top, bottom; } behind;
+static struct { int range[NMD_BEHIND_RANGES][2], n, x, y, top, bottom; } behind;
 static int16_t behind_from[2 * BEHIND_SIDES], behind_to[2 * BEHIND_SIDES];     /* the lines shown, by column */
 static bool behind_ready;                               /* made for this frame */
-void nmd_set_sprites_behind(int first, int count, int x, int y, int top, int bottom)
+void nmd_set_sprites_behind(const int (*ranges)[2], int n, int x, int y, int top, int bottom)
 {
-    behind.first = first; behind.count = count;
+    behind.n = n < 0 ? 0 : n > NMD_BEHIND_RANGES ? NMD_BEHIND_RANGES : n;
+    for (int i = 0; i < behind.n; i++) { behind.range[i][0] = ranges[i][0]; behind.range[i][1] = ranges[i][1]; }
     behind.x = x; behind.y = y;
     behind.top = top; behind.bottom = bottom;
 }
@@ -385,7 +386,9 @@ static void draw_sprites(unsigned line, px *out, px *under, unsigned width)
             if (xraw != 0) nonzero_x = true;
             unsigned sy = vline - (unsigned)y;
             unsigned row = (name & 0x1000) ? vcells * ch - 1 - sy : sy;
-            bool walled = behind.count && !il && (int)index >= behind.first && (int)index < behind.first + behind.count;
+            bool walled = false;
+            for (int i = 0; i < behind.n && !il; i++)
+                walled |= (int)index >= behind.range[i][0] && (int)index < behind.range[i][0] + behind.range[i][1];
             for (unsigned sx = 0; sx < hcells * 8; sx++) {
                 if (counts) {
                     if (dots >= max_dots) { view_full = true; break; }   /* dot overflow */
@@ -507,8 +510,8 @@ void nmd_wide_blank(unsigned left, unsigned right)
     NMD.wide_blank[0] = left;
     NMD.wide_blank[1] = right;
 }
-static bool blank_backdrop;                             /* not state */
-void nmd_wide_blank_backdrop(bool on) { blank_backdrop = on; }
+static bool wide_extend;                                /* not state */
+void nmd_wide_extend(bool on) { wide_extend = on; }
 
 /* ---- Smoothing (a picture option, not the VDP: nmd_set_smoothing) ----------------------
  * Each element of the picture (plane B, plane A, the window, each sprite) smoothed on its
@@ -1208,6 +1211,14 @@ static void render_line(unsigned line, uint32_t *row)
     draw_plane(line, 1, b, width);
     draw_plane(line, 0, a, width);
     draw_window(line, a, width);
+    unsigned side = wide_off(width);                    /* past the ends: black, or the view's edges */
+    unsigned bl = NMD.wide_blank[0] < side ? NMD.wide_blank[0] : side;
+    unsigned br = NMD.wide_blank[1] < side ? NMD.wide_blank[1] : side;
+    if (wide_extend) {
+        for (unsigned x = 0; x < bl; x++) { a[x] = a[side]; b[x] = b[side]; }
+        for (unsigned x = width - br; x < width; x++) { a[x] = a[width - side - 1]; b[x] = b[width - side - 1]; }
+        bl = br = 0;
+    }
     draw_sprites(line, s, pack ? s2 : NULL, width);
     if (smoothing && !field) keep_layers(line, width, b, a, s, pack ? s2 : NULL, backdrop);
     lay_hblend[line] = false;
@@ -1223,12 +1234,8 @@ static void render_line(unsigned line, uint32_t *row)
         else                           top = NULL;
         row[x] = top ? rgb(V.cram[top->col]) : backdrop;
     }
-    unsigned side = wide_off(width);                    /* past the ends: black */
-    unsigned bl = NMD.wide_blank[0] < side ? NMD.wide_blank[0] : side;
-    unsigned br = NMD.wide_blank[1] < side ? NMD.wide_blank[1] : side;
-    uint32_t blank = blank_backdrop ? backdrop : 0xFF000000u;
-    for (unsigned x = 0; x < bl; x++) row[x] = blank;
-    for (unsigned x = width - br; x < width; x++) row[x] = blank;
+    for (unsigned x = 0; x < bl; x++) row[x] = 0xFF000000u;
+    for (unsigned x = width - br; x < width; x++) row[x] = 0xFF000000u;
     if ((V.reg[0] & 0x20) && width <= 320) {            /* left column blank (not in a wide picture) */
         for (unsigned x = 0; x < 8; x++) row[x] = backdrop;
         if (bl < 8) bl = 8;

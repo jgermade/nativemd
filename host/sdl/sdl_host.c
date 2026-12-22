@@ -138,6 +138,10 @@ struct nmd_sdl {
     bool                start_was_down;      /* (menu_start_tap) Start down at the last poll */
     bool                redraw;              /* an option changed: the picture drawn again */
     int                 menu_sel;
+    /* The menu's places for the mouse, as last drawn (menu_hit): the later ones on top. */
+    struct { SDL_FRect at; int what, item; } hit[80];
+    int                 hits;
+    float               wheel;               /* turned, less than an item yet */
     const nmd_option   *options;             /* the game's (nmd_sdl_set_options) */
     int                 option_count;
     /* Savestates: files save_base.N.nmsv (nmd_sdl_set_savestates; empty: none). */
@@ -997,10 +1001,23 @@ static void text_mid(SDL_Renderer *r, hud_font *f, float x, float y, const char 
     hud_text_draw(r, f, x - hud_text_width(f, t) / 2, y, t);
 }
 
+/*
+ * A place of the menu for the mouse, in the window's pixels. what: 0 an item (its row), 'l' / 'r'
+ * its arrows, 1-4 a slot, 'k' a key of the bottom line (item: menu_key's letter).
+ */
+static void menu_hit(nmd_sdl *s, float x, float y, float w, float h, int what, int item)
+{
+    if (s->hits >= (int)(sizeof s->hit / sizeof s->hit[0]) || w <= 0 || h <= 0) return;
+    s->hit[s->hits].at = (SDL_FRect){ x, y, w, h };
+    s->hit[s->hits].what = what;
+    s->hit[s->hits++].item = item;
+}
+
 /* The keys line centred on x: its parts between '*' (the buttons) yellow, the rest grey,
  * at alpha a. */
-static void hints_mid(SDL_Renderer *r, hud_font *f, float x, float y, const char *t, Uint8 a)
+static void hints_mid(nmd_sdl *s, hud_font *f, float x, float y, const char *t, Uint8 a)
 {
+    SDL_Renderer *r = s->renderer;
     char part[16][64];
     bool key[16];
     int n = 0;
@@ -1023,6 +1040,12 @@ static void hints_mid(SDL_Renderer *r, hud_font *f, float x, float y, const char
         if (key[i]) SDL_SetRenderDrawColor(r, 255, 230, 90, a);
         else SDL_SetRenderDrawColor(r, 150, 160, 185, a);
         hud_text_draw(r, f, px, y, part[i]);
+        if (key[i]) {                                   /* the button and what it does: a click is it */
+            const char *k = part[i];
+            float hh = hud_line_height(f), hw = hud_text_width(f, k) + (i + 1 < n ? hud_text_width(f, part[i + 1]) : 0);
+            menu_hit(s, px - hh * 0.3f, y - hh * 0.4f, hw, hh * 1.8f, 'k',
+                     !strncmp(k, "START", 5) ? 's' : k[0] == 'A' ? 'a' : k[0] == 'B' || strchr(k, '/') ? 'b' : 'c');
+        }
         px += hud_text_width(f, part[i]);
     }
 }
@@ -1057,6 +1080,7 @@ static void draw_menu(nmd_sdl *s)
     int px = oh / 28 > 12 ? oh / 28 : 12;
     s->font = hud_font_get(r, s->font, px);
     s->font_small = hud_font_get(r, s->font_small, px * 3 / 4 > 10 ? px * 3 / 4 : 10);
+    s->hits = 0;
     double age = menu_age(s), oage = open_age(s);   /* the page's elements; the title and status (once) */
     float an = 1, dy = 0;                               /* the element drawn: its fade and drop */
     float pb = s->menu_page ? bar_progress(s) : 0, fa = 1;   /* into the bar; an element's fade for it */
@@ -1225,6 +1249,10 @@ static void draw_menu(nmd_sdl *s)
                     continue;
                 }
                 menu_text(s, it[i], &label, value, sizeof value);
+                float rt = yy - lh * 0.15f, rb = rt + lh;   /* the row, as far as it shows */
+                if (rt < ltop) rt = ltop;
+                if (rb > lbot) rb = lbot;
+                if (isel || !s->menu_bar) menu_hit(s, cx - pad * 0.5f, rt, colw + pad, rb - rt, 0, i);
                 if (isel) {                             /* on the oval's light blue, dark text */
                     float lw2 = hud_text_width(s->font, label), fh = hud_line_height(s->font);
                     SETC(146, 146, 255, 255);
@@ -1243,6 +1271,8 @@ static void draw_menu(nmd_sdl *s)
                     else SETC(255, 230, 90, 255);
                     hud_text_draw(r, s->font, mx - w / 2 - arrow, yy, "<");
                     hud_text_draw(r, s->font, mx + w / 2 + pad * 0.6f, yy, ">");
+                    menu_hit(s, mx - w / 2 - arrow - pad * 0.5f, rt, arrow + pad * 0.5f, rb - rt, 'l', i);
+                    menu_hit(s, mx + w / 2, rt, arrow + pad * 0.5f, rb - rt, 'r', i);
                 }
             }
             SDL_RenderSetClipRect(r, NULL);
@@ -1291,6 +1321,7 @@ static void draw_menu(nmd_sdl *s)
                         SETC(120, 130, 150, 255);
                         text_mid(r, s->font_small, x + tw / 2, ty + (th - sl) / 2, s->slot_used[k] ? "saved" : "empty");
                     }
+                    menu_hit(s, x, y, tw, slots_h, k, i);
                     float t = cur && sel ? 3.0f : 1.0f;
                     if (cur && sel) SETC(255, 230, 90, 255);
                     else if (cur) SETC(200, 205, 220, 200);
@@ -1332,6 +1363,7 @@ static void draw_menu(nmd_sdl *s)
                 if (sel) SETC(255, 230, 90, 255);       /* the selected one in yellow */
                 else SETC(245, 245, 250, 255);
                 hud_text_draw(r, s->font, x, y, label);
+                menu_hit(s, x - pad, y - lh * 0.15f, w + 2 * pad, lh, 0, i);
                 y += lh - dy;
                 continue;
             }
@@ -1370,7 +1402,7 @@ static void draw_menu(nmd_sdl *s)
             note = ask;
         }
         if (pb < 1)                                     /* the keys: not in the bar (fading out into it) */
-            hints_mid(r, s->font_small, (float)ow / 2, by, menu_hints(s, it[s->menu_sel]), (Uint8)(255 * an * fa * (1 - pb)));
+            hints_mid(s, s->font_small, (float)ow / 2, by, menu_hints(s, it[s->menu_sel]), (Uint8)(255 * an * fa * (1 - pb)));
         if (note) {
             if (note == s->save_msg || s->confirm) {   /* an outcome or a question: yellow */
                 SETC(255, 230, 90, 255);
@@ -1387,6 +1419,48 @@ static void draw_menu(nmd_sdl *s)
     SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE);
     SDL_SetRenderDrawColor(r, 0, 0, 0, 255);
     SDL_RenderSetLogicalSize(r, s->tex_w > 320 ? s->tex_w : 320, s->tex_h);
+}
+
+/* The mouse on the menu: over an item (or a slot) it is the selected one; a click is Enter on it,
+ * an arrow left or right, a key of the bottom line that key; the right button goes back. A slot's
+ * question is answered by its keys only: a click anywhere else leaves it. */
+static void menu_mouse(nmd_sdl *s, int button)          /* 0: moved */
+{
+    if (s->bar_live) { if (button) menu_key(s, 's'); return; }   /* the game runs: pause */
+    if (button == SDL_BUTTON_RIGHT) { menu_key(s, 'e'); return; }
+    if (button && button != SDL_BUTTON_LEFT) return;
+    int mx, my, ww, wh, ow, oh;                         /* not the event's: rounded to the console's pixels */
+    SDL_GetMouseState(&mx, &my);
+    SDL_GetWindowSize(s->window, &ww, &wh);
+    if (ww <= 0 || wh <= 0 || SDL_GetRendererOutputSize(s->renderer, &ow, &oh) != 0) return;
+    float x = ((float)mx + 0.5f) * (float)ow / (float)ww, y = ((float)my + 0.5f) * (float)oh / (float)wh;
+    int h = s->hits - 1;
+    while (h >= 0 && !(x >= s->hit[h].at.x && x < s->hit[h].at.x + s->hit[h].at.w &&
+                       y >= s->hit[h].at.y && y < s->hit[h].at.y + s->hit[h].at.h)) h--;
+    int what = h >= 0 ? s->hit[h].what : -1, item = h >= 0 ? s->hit[h].item : -1;
+    if (what == 'k') {
+        if (button) menu_key(s, item);
+    } else if (s->confirm) {
+        if (button) menu_key(s, 'b');
+    } else if (h >= 0) {
+        if (s->menu_sel != item || (what >= 1 && what <= SAVE_SLOTS && s->save_slot != what)) s->save_msg[0] = 0;
+        s->menu_sel = item;
+        if (what >= 1 && what <= SAVE_SLOTS) s->save_slot = what;
+        if (button) menu_key(s, what == 'l' || what == 'r' ? what : 'a');
+    }
+    if (button) s->hits = 0;                            /* until drawn again: maybe another page */
+}
+/* The wheel: the item above or below, not round the ends */
+static void menu_wheel(nmd_sdl *s, float turned)
+{
+    if (s->confirm || s->menu_bar) return;
+    s->wheel += turned;
+    int y = (int)s->wheel;
+    s->wheel -= (float)y;
+    menu_item it[96];
+    int n = menu_items(s, it);
+    for (; y; y += y > 0 ? -1 : 1)
+        if (menu_next(it, n, s->menu_sel, y > 0 ? -1 : 1) >= 0) menu_key(s, y > 0 ? 'u' : 'd');
 }
 
 static void handle_events(nmd_sdl *s)
@@ -1445,6 +1519,9 @@ static void handle_events(nmd_sdl *s)
             }
             else if (e.key.keysym.sym == SDLK_v && hud_on()) { s->vsync = !s->vsync; update_vsync(s); }
             break;
+        case SDL_MOUSEMOTION:     if (s->menu_open) menu_mouse(s, 0); break;
+        case SDL_MOUSEBUTTONDOWN: if (s->menu_open) menu_mouse(s, e.button.button); break;
+        case SDL_MOUSEWHEEL:      if (s->menu_open) menu_wheel(s, e.wheel.preciseY); break;
         case SDL_CONTROLLERBUTTONDOWN:
             if (!s->menu_open) {
                 if (e.cbutton.button == SDL_CONTROLLER_BUTTON_BACK || e.cbutton.button == SDL_CONTROLLER_BUTTON_GUIDE)

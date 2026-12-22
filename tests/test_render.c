@@ -106,10 +106,14 @@ static void test_wide(void)
     nmd_run_frames(1);
     CHECK(pixel(39, 8) == 0xFF000000u && pixel(40, 8) == WHITE && pixel(368, 8) == 0xFF000000u &&
           pixel(359, 100) == BLUE, "wide: blanked up to the view only");
-    nmd_wide_blank_backdrop(true);
+    nmd_wide_extend(true);
+    sprite(0, 128 + 8, 0, 0, 0x0002, 128 - 30);         /* view x -30: over the side */
     nmd_run_frames(1);
-    CHECK(pixel(0, 8) == BLUE && pixel(39, 8) == BLUE && pixel(40, 8) == WHITE, "wide: the ends in the backdrop's colour");
-    nmd_wide_blank_backdrop(false);
+    CHECK(pixel(0, 8) == WHITE && pixel(39, 8) == WHITE && pixel(367, 8) == pixel(359, 8) && pixel(399, 8) == pixel(359, 8) &&
+          pixel(0, 100) == BLUE, "wide: the ends as the view's edges");
+    CHECK(pixel(10, 9) == WHITE || pixel(10, 9) == GREEN, "wide: a sprite over them: %08X", pixel(10, 9));
+    nmd_wide_extend(false);
+    sprite(0, 0, 0, 0, 0x0002, 0);
     /* The per-line limits in a wide picture: 21 sprites in the view on a line, the 21st
      * dropped as on the VDP; one wholly in the left side drawn without counting. */
     nmd_wide_blank(0, 0);
@@ -361,6 +365,7 @@ static void test_pack(void)
 /* nmd_set_sprites_behind: a 32 x 32 sprite, lines 72-103, a wall in front on lines 80-95. */
 static void test_behind(void)
 {
+    static const int first[1][2] = { { 0, 1 } }, second[1][2] = { { 1, 1 } };
     nmd_shutdown();
     setup();
     memset(vram + 32 * 3, 0x22, 32 * 16);               /* tiles 3-18: colour 2 */
@@ -368,20 +373,20 @@ static void test_behind(void)
     for (unsigned r = 10; r < 12; r++) for (unsigned c = 5; c < 15; c++) put16(0xC000 + (r * 64 + c) * 2, 0x8002);
     nmd_run_frames(1);
     CHECK(pixel(80, 75) == WHITE && pixel(80, 85) == GREEN && pixel(80, 98) == WHITE, "out on both sides of the wall");
-    nmd_set_sprites_behind(0, 1, 80, 78, 70, 90);
+    nmd_set_sprites_behind(first, 1, 80, 78, 70, 90);
     nmd_run_frames(1);
     CHECK(pixel(80, 75) == WHITE && pixel(80, 85) == GREEN && pixel(80, 98) == BLUE, "not past the wall: %08X", pixel(80, 98));
-    nmd_set_sprites_behind(1, 1, 80, 78, 70, 90);
+    nmd_set_sprites_behind(second, 1, 80, 78, 70, 90);
     nmd_run_frames(1);
     CHECK(pixel(80, 98) == WHITE, "another sprite: as it was");
-    nmd_set_sprites_behind(0, 1, 80, 78, 70, 100);
+    nmd_set_sprites_behind(first, 1, 80, 78, 70, 100);
     nmd_run_frames(1);
     CHECK(pixel(80, 98) == WHITE, "the character comes out too: as it was");
-    nmd_set_sprites_behind(0, 1, 80, 78, 70, 90);
+    nmd_set_sprites_behind(first, 1, 80, 78, 70, 90);
     for (unsigned r = 10; r < 12; r++) for (unsigned c = 5; c < 15; c++) if (c < 9 || c > 10) put16(0xC000 + (r * 64 + c) * 2, 0);
     nmd_run_frames(1);
     CHECK(pixel(80, 85) == GREEN && pixel(80, 98) == WHITE, "a post, not a wall: as it was");
-    nmd_set_sprites_behind(0, 0, 0, 0, 0, 0);
+    nmd_set_sprites_behind(NULL, 0, 0, 0, 0, 0);
 }
 
 /* With the early display a state taken in the middle of a frame (no VBlank flag) still gives
