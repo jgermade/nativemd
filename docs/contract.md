@@ -81,7 +81,9 @@ repository ships ROMs or game assets.
   `abi_` wrappers that read arguments from `M68K` and write results back.
 - Every address reachable indirectly (exception vectors, jump tables, pointers in data) has
   an entry in the game's routine table (`nmd_game.routines`). `call_routine(addr)` and
-  `jump_routine(addr)` dispatch through it.
+  `jump_routine(addr)` dispatch through it. An address with no entry where the ROM has only
+  a jump (`jmp (xxx).l`, `jmp (xxx).w`, `bra`: an assembler's jump islands) stands for the
+  routine at its end.
 - **A missing address is a fatal error, never a silent fallback.** The only exception is
   explicit: a harness may register a missing-routine handler
   (`nmd_set_missing_routine_handler`), which is how hybrid execution runs routines that

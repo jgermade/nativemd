@@ -186,6 +186,8 @@ void    io_wr8(uint32_t addr, uint8_t v);
 
 /* z80.c */
 void     z80_reset_state(void);
+void     routines_index(const nmd_game *g);     /* its table, for find_routine; NULL: none */
+uint32_t follow_jumps(uint32_t addr);          /* the routine at the end of a jump (call_routine) */
 void     z80_state_restored(void);       /* a state was loaded: the Z80 program starts over */
 uint8_t  z80_area_rd8(uint32_t addr);
 void     z80_area_wr8(uint32_t addr, uint8_t v);

@@ -69,6 +69,7 @@ bool nmd_init(const nmd_config *cfg, const nmd_game *game, const uint8_t *rom, s
     NMD.cfg = *cfg;
     nmd_rom_writes_clear();
     NMD.game = game;
+    routines_index(game);
     for (size_t i = 0; i < game->chip_count; i++) NMD.chips[i] = game->chips[i];
     NMD.chip_count = game->chip_count;
 
@@ -99,9 +100,11 @@ void nmd_shutdown(void)
     entry_pc = then_pc = then_a7 = 0;
     resume_pending = false;
     line_wait = false;
+    nmd_run_c_reset();
     z80_shutdown();
     sound_shutdown();
     free(NMD.rom);
+    routines_index(NULL);
     memset(&NMD, 0, sizeof NMD);
     memset(&M68K, 0, sizeof M68K);
 }
@@ -208,6 +211,7 @@ bool nmd_take_main_start(void)
 static void run_main(uint32_t pc, const char *what)
 {
     nmd_routine_fn fn = find_routine(pc);
+    if (!fn && (fn = find_routine(follow_jumps(pc)))) pc = follow_jumps(pc);
     if (fn) nmd_run_c(pc, fn);
     else {
         main_starting = true;
@@ -223,6 +227,17 @@ static void game_entry(void)
     if (then_pc) {
         M68K.a[7] = then_a7;
         run_main(then_pc, "resume continuation");
+    } else if (entry_pc) {
+        /* An entry inside a routine: its rts goes on where the stack it was given says, down
+         * to the stack's start. */
+        uint32_t top = be32(NMD.rom + HW_VEC_SSP) & 0xFFFFFF;
+        while ((M68K.a[7] & 0xFFFFFF) >= 0xE00000 && !(M68K.a[7] & 1) && (M68K.a[7] & 0xFFFFFF) < top) {
+            uint16_t at = (uint16_t)M68K.a[7];
+            uint32_t pc = 0;
+            for (int i = 0; i < 4; i++) pc = pc << 8 | NMD.ram[(uint16_t)(at + i)];
+            M68K.a[7] += 4;
+            run_main(pc & 0xFFFFFF, "return address");
+        }
     }
 }
 

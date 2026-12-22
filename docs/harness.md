@@ -178,9 +178,11 @@ the recording comes from another emulator or real hardware.
 - **From a saved state** (`nmd-hybrid --state S --pc ADDR`, `nmd_set_entry`): the machine
   and the registers come from S and the game's main routine starts at ADDR instead of the
   reset vector, as C if ADDR has C (also under `--native`), else as original code without a
-  sentinel (it never returns). ADDR must be a point the game can be entered from with
-  those registers: typically its main loop, with A7 set to that loop's stack (a state
-  saved at the end of a frames run is inside the idle loop's callers). Used to compare
+  sentinel. ADDR must be a point the game can be entered from with those registers:
+  typically its main loop, with A7 set to that loop's stack, or a point inside a routine,
+  whose return goes on at the address on that stack: a state saved at the end of a frames
+  run is inside the idle loop, so its address works too (under `--native` the loop, and
+  what it returns to, must have C). Used to compare
   runs in parts of a game no pad script from power-on reaches (Sonic 1: the Final Zone).
 
 So a game can start with no C at all and gain C one routine at a time; the hello tests run

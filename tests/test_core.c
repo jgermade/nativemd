@@ -30,10 +30,14 @@ static void on_fatal(const char *msg)
         fprintf(stderr, "FAIL %s:%d: expected fatal from %s\n", __FILE__, __LINE__, #stmt); } \
     } while (0)
 
-static void dummy(void) {}
+static int dummy_calls;
+static void dummy(void) { dummy_calls++; }
 static void rom_writer(void) { m68k_wr8(0x000123, 0x5A); } /* test_rom_writes */
-static const nmd_routine routines[] = { { 0x000200, dummy, "Dummy" }, { 0x000400, rom_writer, "RomWriter" } };
-static const nmd_game game = { .name = "core", .routines = routines, .routine_count = 2 };
+static void inner(void) { wait_vblank(); m68k_wr8(0xFF2000, 0x11); }                     /* test_entry */
+static void outer(void) { m68k_wr8(0xFF2001, m68k_rd8(0xFF2000) + 1); for (;;) wait_vblank(); }
+static const nmd_routine routines[] = { { 0x000200, dummy, "Dummy" }, { 0x000400, rom_writer, "RomWriter" },
+                                        { 0x000420, inner, "Inner" }, { 0x000440, outer, "Outer" } };
+static const nmd_game game = { .name = "core", .routines = routines, .routine_count = 4 };
 
 static uint8_t rom[0x1000];
 
@@ -77,7 +81,57 @@ static void test_fatal(void)
     EXPECT_FATAL(m68k_wr8(0xA00000, 1)); /* Z80 RAM without BUSREQ */
     EXPECT_FATAL(call_routine(0x000300));
     CHECK(strstr(fatal_msg, "000300") != NULL, "missing routine message: %s", fatal_msg);
+    EXPECT_FATAL(call_routine(0x000500)); /* a jump to an address without C */
+    CHECK(strstr(fatal_msg, "000500") != NULL, "missing routine message: %s", fatal_msg);
     nmd_set_fatal_handler(NULL);
+}
+
+/* An address where the ROM has only a jump stands for the routine it jumps to. */
+static void test_jump_islands(void)
+{
+    static const uint8_t code[] = {
+        0x4E, 0xF9, 0x00, 0x00, 0x02, 0x00,             /* 600 jmp ($200).l */
+        0x4E, 0xF8, 0x02, 0x00,                         /* 606 jmp ($200).w */
+        0x60, 0x00, 0xFB, 0xF4,                         /* 60A bra.w $200 */
+        0x60, 0x00, 0xFF, 0xF0,                         /* 60E bra.w $600 */
+        0x60, 0x00, 0xFF, 0xFE,                         /* 612 bra.w itself */
+        0x4E, 0x71, 0x4E, 0xF9, 0x00, 0x00, 0x02, 0x00, /* 616 nop; jmp ($200).l: code, not a jump */
+        0x60, 0xE0,                                     /* 61E bra.s $600 */
+    };
+    setup();
+    memcpy(rom + 0x600, code, sizeof code);
+    nmd_config cfg = { .video = NMD_VIDEO_NTSC };
+    if (!nmd_init(&cfg, &game, rom, sizeof rom)) exit(2);
+    nmd_set_fatal_handler(on_fatal);
+    dummy_calls = 0;
+    call_routine(0x000600); call_routine(0x000606); call_routine(0x00060A); jump_routine(0x00060E); call_routine(0x00061E);
+    CHECK(dummy_calls == 5, "jumps followed: %d", dummy_calls);
+    EXPECT_FATAL(call_routine(0x000612));
+    EXPECT_FATAL(call_routine(0x000616));
+    CHECK(dummy_calls == 5, "nothing else followed: %d", dummy_calls);
+    nmd_set_fatal_handler(NULL);
+}
+
+/* An entry inside a routine: when it returns, the game goes on at the address on its stack,
+ * through a jump; with an empty stack it ends there. */
+static void test_entry(void)
+{
+    for (int empty = 0; empty < 2; empty++) {
+        setup();
+        rom[1] = 0xFF; rom[2] = 0xFE;                       /* the initial SSP: FFFE00 */
+        rom[0x480] = 0x60; rom[0x481] = 0xBE;               /* 480 bra.s $440 */
+        nmd_config cfg = { .video = NMD_VIDEO_NTSC };
+        if (!nmd_init(&cfg, &game, rom, sizeof rom)) exit(2);
+        M68K.a[7] = empty ? 0xFFFFFE00u : 0xFFFFFDFCu;
+        M68K.sr = 0x2700;
+        m68k_wr32(0xFFFDFC, 0x480);
+        nmd_set_entry(0x000420);
+        uint64_t frames = nmd_run_frames(4);
+        CHECK(m68k_rd8(0xFF2000) == 0x11, "the entry ran");
+        CHECK(m68k_rd8(0xFF2001) == (empty ? 0 : 0x12), "its return address %s", empty ? "not run" : "run");
+        CHECK(empty ? frames < 4 : frames == 4 && M68K.a[7] == 0xFFFFFE00u, "%llu frames", (unsigned long long)frames);
+        nmd_shutdown();
+    }
 }
 
 /* ROM writes without a mapper: no effect, traced, counted; fatal in strict mode. */
@@ -321,6 +375,8 @@ int main(void)
 {
     test_ram();
     test_fatal();
+    test_jump_islands();
+    test_entry();
     test_rom_writes();
     test_vdp();
     test_io();

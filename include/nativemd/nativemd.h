@@ -90,9 +90,10 @@ uint64_t nmd_frame_count(void);
  * Start the game at `pc` instead of the reset vector, with the registers in
  * M68K as they are (normally from nmd_state_load) rather than reset ones.
  * Call before the first nmd_run_frames. The routine at `pc` is the game's
- * main routine: it is not expected to return. Used to resume a saved state
- * at a point the game's code can be entered from (a main loop, with A7 as
- * that loop has it).
+ * main routine. Used to resume a saved state at a point the game's code can be
+ * entered from: a main loop, with A7 as that loop has it, or a point inside a
+ * routine (a frame wait): when it returns, the game goes on at the address its
+ * stack holds, and so on up to the stack's start (the initial SSP).
  */
 void nmd_set_entry(uint32_t pc);
 /* The address the game's main routine starts at: the reset PC or nmd_set_entry's. */
