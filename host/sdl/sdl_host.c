@@ -42,8 +42,8 @@
  * (or Enter) half a second opens it (a shorter press reaches the game as Start when it is
  * let go), or, with Graphic options' "Menu button" set to "START", a press of Start opens it
  * (C on the main page closes it with a START for the game); Esc and a controller's Back open it
- * at once. Not while the game says no (nmd_game.menu_allowed: Sonic 1's SEGA logo, title
- * screen and demos): Start is then the game's. The game holds while it is open,
+ * at once, anywhere. Start does not while the game says no (nmd_game.menu_allowed: Sonic 1's
+ * SEGA logo, title screen and demos): it is then the game's. The game holds while it is open,
  * the picture dimmed behind it. The main page: Continue; the savestate slots, five boxes in
  * a row (Left / Right choose one, each showing when it was saved or "empty"; A loads it and
  * returns to the game, B saves to it; nmd_savestate_*, when the player gave where:
@@ -164,7 +164,7 @@ struct nmd_sdl {
     hud_font           *font_count;          /* the slots' counters: digits as tall as the icons */
     hud_font           *font_live;           /* the game's lives at the top right (no status image) */
     bool              (*status_image)(uint32_t *argb, int max_w, int max_h, int *w, int *h);
-    bool              (*menu_allowed)(void);   /* the game lets the menu open now (NULL: always) */
+    bool              (*menu_allowed)(void);   /* Start opens the menu now, else it is the game's (NULL: always) */
     int               (*boxes)(nmd_box *out, int max);   /* the game's collision boxes (NULL: none) */
     bool                show_boxes;          /* the collision boxes drawn on the picture (H) */
     int                 confirm;             /* a slot's load ('l') or save ('s') waiting for A; 0 none */
@@ -1095,7 +1095,7 @@ static void draw_menu(nmd_sdl *s)
             SDL_RenderCopyF(r, s->status_tex, NULL, &b);
         } else if (s->counters) {
             static nmd_counter now[2];
-            int nc = s->counters(now, 2);
+            int nc = menu_allowed(s) ? s->counters(now, 2) : 0;      /* no lives on a logo, a title, a demo */
             if (nc > 0) {
                 float ik = floorf((float)oh / 224.0f / 1.5f);
                 if (ik < 1) ik = 1;
@@ -1419,7 +1419,7 @@ static void handle_events(nmd_sdl *s)
                 break;
             }
             if (e.key.repeat) break;
-            if (e.key.keysym.sym == SDLK_ESCAPE) { if (menu_allowed(s)) menu_open(s); }
+            if (e.key.keysym.sym == SDLK_ESCAPE) menu_open(s);     /* anywhere: not the game's key */
             else if ((e.key.keysym.sym == SDLK_RETURN || e.key.keysym.sym == SDLK_KP_ENTER) &&
                      (e.key.keysym.mod & (KMOD_ALT | KMOD_GUI)))
                 toggle_fullscreen(s);                   /* Alt+Enter (Cmd+Enter on macOS) */
@@ -1436,8 +1436,7 @@ static void handle_events(nmd_sdl *s)
             break;
         case SDL_CONTROLLERBUTTONDOWN:
             if (!s->menu_open) {
-                if ((e.cbutton.button == SDL_CONTROLLER_BUTTON_BACK || e.cbutton.button == SDL_CONTROLLER_BUTTON_GUIDE) &&
-                    menu_allowed(s))
+                if (e.cbutton.button == SDL_CONTROLLER_BUTTON_BACK || e.cbutton.button == SDL_CONTROLLER_BUTTON_GUIDE)
                     menu_open(s);
                 break;
             }

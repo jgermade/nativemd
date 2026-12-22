@@ -164,8 +164,9 @@ typedef struct nmd_game {
     /* The game's status as it draws it (Sonic 1: its lives counter), for the top right of
      * the host's menu; as place_image. */
     bool             (*status_image)(uint32_t *argb, int max_w, int max_h, int *w, int *h);
-    /* Whether the host's menu may open now (Sonic 1: not on the SEGA logo, the title screen
-     * nor a demo); while it may not, Start goes to the game. Reads only; NULL: always. */
+    /* Whether Start may open the host's menu now (Sonic 1: not on the SEGA logo, the title
+     * screen nor a demo); while it may not, Start goes to the game (Esc and a controller's Back
+     * open the menu all the same). Reads only; NULL: always. */
     bool             (*menu_allowed)(void);
     /* The collision boxes now (Sonic 1: Sonic's and those of the objects he can touch), for
      * a host's "Collision boxes" view: up to max into out; returns how many. Reads only;
