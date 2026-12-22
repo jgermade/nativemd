@@ -181,7 +181,10 @@ bus through the serial bank register.
   through the same calls as the C, every instruction with its cycles: the two runs' chip
   writes can be compared, with their times (`--trace FILE --trace-z80-chips`). A run that starts from a
   state adds `--z80-reset`, for both programs to start from a reset (the original knows no
-  other start).
+  other start). A frame's end leaves the interpreted program between any two instructions, and
+  the 68000's frame then runs with no Z80 time: a 68000 loop that waits for a flag the program
+  lowers a moment later never ends (Sonic 1's `zDAC_Status`). Its C can lower it with no time in
+  between; the original is compared alone, from a script that writes its RAM.
 - **The chips.** YM2612 (ymfm's synthesis) and SN76489 PSG. Writes reach them in time order:
   the 68000's at the start of the frame, one YM sample (1008 master clocks) apart in program
   order (no elapsed time of its own, but a key off and a key on still reach the chip as two
