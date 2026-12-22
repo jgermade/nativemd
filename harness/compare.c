@@ -80,7 +80,7 @@ int nmd_state_compare(const nmd_state_image *e, const nmd_state_image *a, const 
     words(&c, "CRAM", e->cram, a->cram, 64);
     words(&c, "VSRAM", e->vsram, a->vsram, 40);
     bytes(&c, "VDPREG", e->vdp_reg, a->vdp_reg, sizeof e->vdp_reg, 0, NULL);
-    bytes(&c, "Z80RAM", e->z80_ram, a->z80_ram, sizeof e->z80_ram, 0, NULL);
+    bytes(&c, "Z80RAM", e->z80_ram, a->z80_ram, sizeof e->z80_ram, 0xA00000, o);
     if (!o || !o->skip_latches) {
         value(&c, "vdp.code", e->vdp_code, a->vdp_code);
         value(&c, "vdp.addr", e->vdp_addr, a->vdp_addr);
