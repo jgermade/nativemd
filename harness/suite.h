@@ -7,7 +7,7 @@
  *
  * Usage: SUITE ROM --call ADDR|LABEL [--irq] [--sym FILE] [--regs LIST]
  *              [--ignore-ram LO-HI]... [--replay] [--hybrid] [--keep DIR] [--coverage FILE]
- *              [--rom-writes ignore|fatal] [-v] STATE...
+ *              [--rom-writes ignore|fatal] [--states FILE] [-v] STATE...
  *
  *   --irq         the routine is an interrupt handler (ends in RTE)
  *   --regs        output registers to compare, e.g. d0,a1,ccr
@@ -20,6 +20,8 @@
  *                 routine and everything it calls), as nmd-oracle --coverage writes them
  *   --rom-writes  writes to ROM that no mapper claims: ignore (default; traced, so they
  *                 are compared, and reported per state and at the end) or fatal
+ *   --states FILE  more states: a file with one path per line (a big suite's arguments do
+ *                 not fit in macOS's 1 MB command line)
  *
  * Exit status: 0 if every state passes, 1 otherwise, 2 on usage errors.
  */

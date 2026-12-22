@@ -132,6 +132,8 @@ reads to the C (below). Fatal errors on either side fail that state and the suit
 `--coverage FILE` writes the instruction addresses the oracle executed over all the states
 (the original routine and everything it calls), in the format of `nmd-oracle --coverage`:
 instructions of the routine that no state reaches are paths the suite does not check.
+`--states FILE` reads more states from a file, one path per line: a big suite's arguments do
+not fit in a command line on macOS (1 MB).
 
 The hello suites cover `VInt` and `HInt` (interrupt handlers, `--irq`) and `ReadPad` (a
 register ABI: result in `d0`). A deliberately wrong C (`HELLO_BUG`) must make the suite
