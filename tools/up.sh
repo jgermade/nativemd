@@ -12,7 +12,7 @@
 #              else ./hedge, cloned), UP_ARGS (options of the player, e.g. "--windowed --scale 4").
 # The clone is yours to edit: with local changes, or commits that are on no remote branch, it is
 # not switched or pulled (a warning says so); the ROM is rebuilt from the disassembly only when
-# missing. The sprites of Sonic 1 Definitive (a mod of Sonic 1): your own copy of its image, in
+# missing. The sprites of Sonic 1 Definitive (a mod of both games): your own copy of its image, in
 # work/s1/s1definitive.bin of the clone.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -93,6 +93,6 @@ if ! cmake --build "$W/up-$GAME" --target "s$n-play"; then
 fi
 ARGS=()
 DEF="$W/s1/s1definitive.bin"
-[ "$GAME" = sonic1 ] && [ -f "$DEF" ] && ARGS=(--mod "sonic-sprites-file=$DEF")
+[ -f "$DEF" ] && ARGS=(--mod "sonic-sprites-file=$DEF")
 # shellcheck disable=SC2086
 exec "$W/up-$GAME/s$n-play" "$ROM" ${ARGS[@]+"${ARGS[@]}"} ${UP_ARGS:-}
