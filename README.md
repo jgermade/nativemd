@@ -14,8 +14,8 @@ verification harness has an oracle (Musashi running the original 68000 code on t
 hardware model), per-routine suites, hybrid execution (original code and C mixed in one
 run), state fuzzing and per-suite coverage of the original code. A `hello` program's C
 matches its 68000 code access for access. Its two clients, decompilations of Sonic 1 and
-Sonic 2 kept in a separate private repository, have C for the whole of each game, the sound
-drivers included: each routine verified with suites on real, fuzzed and edge states, and whole
+Sonic 2 in a repository of their own ([nativemd-hedge](https://github.com/jgermade/nativemd-hedge)),
+have C for the whole of each game, the sound drivers included: each routine verified with suites on real, fuzzed and edge states, and whole
 runs that match runs of the original code access for access. Their sound is compared with
 reference emulators (`docs/harness.md`, "Sound checks"). Current plan:
 [ROADMAP/2026-12-22](ROADMAP/2026-12-22/).
@@ -36,16 +36,17 @@ Or with the Makefile:
 make install          # system dependencies (apt, dnf, pacman, zypper or Homebrew)
 make build            # engine, tools, tests into build/
 make test             # build, then the tests
-make up.sonic1        # local development: play the Sonic 1 client against this checkout (make up)
-make up.sonic2        # Sonic 2: the same, with its ROM rebuilt by the client
+make up.sonic1        # local development: play Sonic 1 (nativemd-hedge) against this checkout (make up)
+make up.sonic2        # the same with Sonic 2
 ```
 
-`make up.sonic1 INTERNAL=VERSION` (or `up.sonic2`) picks the client version (the private `nativemd-internal`
-repository, cloned into `internal/`): `main` (default), `latest` (the highest `vX.Y.Z` tag),
-`vX.Y.Z`, or `same` (the branch this checkout is on). The client is built against this
-nativemd tree, not its own submodule, so engine changes show at once; local changes in
-`internal/` are kept (it is then not switched). `UP_ARGS="--scale 4 --fullscreen"` passes
-options to the game. Needs access to the private repository and SDL2.
+The games are in [nativemd-hedge](https://github.com/jgermade/nativemd-hedge): `make up.*` uses the clone
+next to this one (`../nativemd-hedge`), or makes one in `hedge/`, and builds it against this nativemd tree,
+not its own submodule, so engine changes show at once. The ROM is rebuilt from the disassembly the
+first time. `GAMES=VERSION` picks the version: `main`, `latest` (the highest `vX.Y.Z` tag), `vX.Y.Z`,
+`same` (the branch this checkout is on) or a branch; by default, this checkout's branch if the games have
+it, else `main`. A clone with local changes or commits is used as it is. `UP_ARGS="--windowed --scale 4"`
+passes options to the game. Needs SDL2.
 
 ## Layout
 
