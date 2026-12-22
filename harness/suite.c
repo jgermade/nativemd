@@ -243,15 +243,45 @@ done:
     return pass;
 }
 
+typedef struct state_list {
+    const char **paths;
+    size_t       n, cap;
+} state_list;
+
+static bool list_add(state_list *l, const char *path)
+{
+    if (l->n == l->cap) {
+        size_t cap = l->cap ? l->cap * 2 : 64;
+        const char **p = realloc(l->paths, cap * sizeof *p);
+        if (!p) return false;
+        l->paths = p;
+        l->cap = cap;
+    }
+    l->paths[l->n++] = path;
+    return true;
+}
+
+/* --states: one path per line, empty lines skipped. The paths point into *text. */
+static bool list_add_file(state_list *l, const char *file, char **text)
+{
+    size_t size;
+    uint8_t *raw = read_file(file, &size);
+    if (!raw) return false;
+    char *t = realloc(raw, size + 1);
+    if (!t) { free(raw); return false; }
+    t[size] = 0;
+    *text = t;
+    for (char *p = strtok(t, "\r\n"); p; p = strtok(NULL, "\r\n"))
+        if (!list_add(l, p)) return false;
+    return true;
+}
+
 int nmd_suite_main(int argc, char **argv, const nmd_game *game)
 {
     suite s = { .game = game, .max_cycles = 10000000 };
     const char *rom_path = NULL, *call = NULL;
-    /* every non-option argument is a state: at most argc of them (the command line is the
-     * only limit; the OS refuses a too long one loudly) */
-    const char **states = malloc((size_t)argc * sizeof *states);
-    if (!states) { fprintf(stderr, "out of memory\n"); return 2; }
-    int nstates = 0;
+    state_list states = {0};
+    char *states_text = NULL;   /* the --states file */
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i], *v = i + 1 < argc ? argv[i + 1] : NULL;
         if      (!strcmp(a, "--call") && v)       { call = v; i++; }
@@ -266,6 +296,11 @@ int nmd_suite_main(int argc, char **argv, const nmd_game *game)
         }
         else if (!strcmp(a, "--keep") && v)       { s.keep = v; i++; }
         else if (!strcmp(a, "--coverage") && v)   { s.coverage = v; i++; }
+        else if (!strcmp(a, "--states") && v)     {
+            if (states_text) { fprintf(stderr, "more than one --states\n"); return 2; }
+            if (!list_add_file(&states, v, &states_text)) { fprintf(stderr, "cannot read --states %s\n", v); return 2; }
+            i++;
+        }
         else if (!strcmp(a, "--rom-writes") && v) {
             if (!oracle_parse_rom_writes(v, &s.rom_writes)) { fprintf(stderr, "bad --rom-writes %s (ignore|fatal)\n", v); return 2; }
             i++;
@@ -282,12 +317,12 @@ int nmd_suite_main(int argc, char **argv, const nmd_game *game)
         else if (!strcmp(a, "-v"))                s.verbose = true;
         else if (a[0] == '-')                     { fprintf(stderr, "unknown option %s (see harness/suite.h)\n", a); return 2; }
         else if (!rom_path)                       rom_path = a;
-        else                                      states[nstates++] = a;
+        else if (!list_add(&states, a))           { fprintf(stderr, "out of memory\n"); return 2; }
     }
-    if (!rom_path || !call || !nstates) {
+    if (!rom_path || !call || !states.n) {
         fprintf(stderr, "usage: %s ROM --call ADDR [--irq] [--sym FILE] [--regs LIST] "
                         "[--ignore-ram LO-HI]... [--replay] [--hybrid] [--keep DIR] [--coverage FILE] "
-                        "[--rom-writes ignore|fatal] [--max-cycles N] STATE...\n", argv[0]);
+                        "[--rom-writes ignore|fatal] [--max-cycles N] [--states FILE] STATE...\n", argv[0]);
         return 2;
     }
     uint8_t *rom = read_file(rom_path, &s.rom_size);
@@ -306,9 +341,8 @@ int nmd_suite_main(int argc, char **argv, const nmd_game *game)
     s.rom_oracle = calloc(1, sizeof *s.rom_oracle);
     s.rom_c = calloc(1, sizeof *s.rom_c);
     if (!s.rom_oracle || !s.rom_c) { fprintf(stderr, "out of memory\n"); return 2; }
-    int passed = 0;
-    for (int i = 0; i < nstates; i++) passed += check_state(&s, states[i]);
-    free(states);
+    size_t passed = 0;
+    for (size_t i = 0; i < states.n; i++) passed += check_state(&s, states.paths[i]);
     if (s.coverage && !oracle_write_coverage(s.coverage)) perror(s.coverage);
     nmd_set_fatal_handler(NULL);
     nmd_shutdown();
@@ -317,6 +351,9 @@ int nmd_suite_main(int argc, char **argv, const nmd_game *game)
     tally_print(s.rom_c, "C");
     free(s.rom_oracle);
     free(s.rom_c);
-    printf("%s %06X: %d/%d states pass\n", game->name, s.addr, passed, nstates);
-    return passed == nstates ? 0 : 1;
+    printf("%s %06X: %zu/%zu states pass\n", game->name, s.addr, passed, states.n);
+    bool all = passed == states.n;
+    free(states.paths);
+    free(states_text);
+    return all ? 0 : 1;
 }

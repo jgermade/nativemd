@@ -15,7 +15,8 @@ elif command -v pacman > /dev/null; then
 elif command -v zypper > /dev/null; then
     sudo_if_needed zypper install -y gcc gcc-c++ make cmake ninja python3 lua54 unzip git SDL2-devel
 elif command -v brew > /dev/null; then
-    brew install cmake ninja python lua sdl2
+    # bash (macOS has 3.2), coreutils and numpy: the clients' scripts and tools/refemu
+    brew install cmake ninja python lua sdl2 bash coreutils numpy
 else
     echo "install_deps.sh: no known package manager (apt, dnf, pacman, zypper, brew)." >&2
     echo "Install by hand: a C/C++ compiler, CMake >= 3.16, Ninja, Python 3, Lua, unzip, git, SDL2 (dev)." >&2

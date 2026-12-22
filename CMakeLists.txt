@@ -13,6 +13,8 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     if(NMD_WERROR)
         list(APPEND NMD_WARNINGS -Werror)
     endif()
+    # No fused multiply-add: the sound must be the same on arm64 and x86-64.
+    add_compile_options(-ffp-contract=off)
 endif()
 
 # --- Engine -----------------------------------------------------------------
@@ -38,6 +40,9 @@ target_include_directories(nativemd PUBLIC include)
 target_compile_options(nativemd PRIVATE ${NMD_WARNINGS})
 target_compile_definitions(nativemd PRIVATE _POSIX_C_SOURCE=200809L)
 target_link_libraries(nativemd PRIVATE ymfm m)
+if(APPLE)   # ucontext: deprecated on macOS, but it works
+    set_source_files_properties(src/coro_ucontext.c PROPERTIES COMPILE_OPTIONS -Wno-deprecated-declarations)
+endif()
 
 # --- ymfm (BSD-3-Clause, third_party/ymfm): the YM2612's synthesis -------------
 
@@ -278,6 +283,14 @@ if(NMD_BUILD_TESTS)
     # A routine with a register ABI: d0 is compared too.
     add_test(NAME hello_suite_readpad
         COMMAND hello_suite ${HELLO_ROM} --sym ${HELLO_SYM} --call ReadPad --regs d0 ${PAD_STATES})
+    # The states listed in a file, for suites with more than a command line holds.
+    string(REPLACE ";" "\n" PAD_LIST "${PAD_STATES}")
+    file(WRITE ${OUT}/readpad.states "${PAD_LIST}\n")
+    add_test(NAME hello_suite_states_file
+        COMMAND hello_suite ${HELLO_ROM} --sym ${HELLO_SYM} --call ReadPad --regs d0
+                --states ${OUT}/readpad.states)
+    set_tests_properties(hello_suite_states_file PROPERTIES DEPENDS hello_capture
+        PASS_REGULAR_EXPRESSION "4/4 states pass")
     add_test(NAME hello_suite_detects_bug
         COMMAND hello_suite_bug ${HELLO_ROM} --sym ${HELLO_SYM} --call VInt --irq ${VINT_STATES})
     set_tests_properties(hello_suite_detects_bug PROPERTIES WILL_FAIL TRUE)

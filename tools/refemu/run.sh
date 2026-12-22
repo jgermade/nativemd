@@ -10,6 +10,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 W="${WORK:-$ROOT/work}/refemu"
+case "$(uname -s)" in Darwin) EXT=dylib ;; *) EXT=so ;; esac
 TR="$(cd "$1" && pwd)"
 FRAMES="${2:-10}"
 ORACLE="${ORACLE:-$ROOT/build/nmd-oracle}"
@@ -21,9 +22,9 @@ for rom in "$TR"/build/*.bin; do
     echo "== $t"
     "$ORACLE" "$rom" --frames "$FRAMES" --state-out "$OUT/$t.nmds" 2> "$OUT/$t.oracle.log" ||
         { grep -v checksum "$OUT/$t.oracle.log" >&2; fail=1; continue; }
-    "$W/refemu" "$W/gpgx/genesis_plus_gx_libretro.so" "$rom" "$FRAMES" "$OUT/$t.gpgx" > "$OUT/$t.gpgx.log" 2>&1 ||
+    "$W/refemu" "$W/gpgx/genesis_plus_gx_libretro.$EXT" "$rom" "$FRAMES" "$OUT/$t.gpgx" > "$OUT/$t.gpgx.log" 2>&1 ||
         { cat "$OUT/$t.gpgx.log" >&2; fail=1; continue; }
-    "$W/refemu" "$W/blastem/blastem_libretro.so" "$rom" "$FRAMES" "$OUT/$t.blastem" > "$OUT/$t.blastem.log" 2>&1 ||
+    "$W/refemu" "$W/blastem/blastem_libretro.$EXT" "$rom" "$FRAMES" "$OUT/$t.blastem" > "$OUT/$t.blastem.log" 2>&1 ||
         { cat "$OUT/$t.blastem.log" >&2; fail=1; continue; }
     python3 -I "$ROOT/tools/refemu/results.py" nativemd="$OUT/$t.nmds" gpgx="$OUT/$t.gpgx" blastem="$OUT/$t.blastem" || fail=1
 done
