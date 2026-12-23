@@ -19,8 +19,11 @@ endif()
 
 # --- Engine -----------------------------------------------------------------
 
+option(NMD_CORO_ASM "Coroutines with a switch of our own (x86-64, arm64) instead of ucontext" OFF)
 if(EMSCRIPTEN)                      # WebAssembly has no ucontext: fibers, which need Asyncify
     set(NMD_CORO src/coro_fiber.c)
+elseif(ANDROID OR NMD_CORO_ASM)     # nor has Android's libc
+    set(NMD_CORO src/coro_asm.c)
 else()
     set(NMD_CORO src/coro_ucontext.c)
 endif()
@@ -187,6 +190,9 @@ if(NMD_BUILD_TESTS)
     target_link_libraries(test_core PRIVATE nativemd)
     target_compile_definitions(test_core PRIVATE _POSIX_C_SOURCE=200809L)
     add_test(NAME core COMMAND test_core)
+    add_executable(test_coro tests/test_coro.c)
+    target_link_libraries(test_coro PRIVATE nativemd)
+    add_test(NAME coro COMMAND test_coro)
     add_executable(test_render tests/test_render.c)
     target_link_libraries(test_render PRIVATE nativemd)
     target_compile_options(test_render PRIVATE ${NMD_WARNINGS})
