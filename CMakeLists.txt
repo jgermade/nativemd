@@ -16,12 +16,18 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     # No fused multiply-add: the sound must be the same on arm64 and x86-64.
     add_compile_options(-ffp-contract=off)
 endif()
+if(MSVC)
+    add_compile_options(/utf-8)
+    add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
+endif()
 
 # --- Engine -----------------------------------------------------------------
 
 option(NMD_CORO_ASM "Coroutines with a switch of our own (x86-64, arm64) instead of ucontext" OFF)
 if(EMSCRIPTEN)                      # WebAssembly has no ucontext: fibers, which need Asyncify
     set(NMD_CORO src/coro_fiber.c)
+elseif(WIN32)                       # nor has Windows: its own fibers
+    set(NMD_CORO src/coro_winfiber.c)
 elseif(ANDROID OR NMD_CORO_ASM)     # nor has Android's libc
     set(NMD_CORO src/coro_asm.c)
 else()
@@ -48,7 +54,12 @@ add_library(nativemd
 target_include_directories(nativemd PUBLIC include)
 target_compile_options(nativemd PRIVATE ${NMD_WARNINGS})
 target_compile_definitions(nativemd PRIVATE _POSIX_C_SOURCE=200809L)
-target_link_libraries(nativemd PRIVATE ymfm m)
+if(MSVC)   # its C library has the mathematics
+    set(NMD_MATH "")
+else()
+    set(NMD_MATH m)
+endif()
+target_link_libraries(nativemd PRIVATE ymfm ${NMD_MATH})
 if(EMSCRIPTEN)
     # The game's code runs deep under its coroutine; the ROM and the pictures need the memory.
     target_link_options(nativemd INTERFACE -sASYNCIFY -sSTACK_SIZE=1MB -sALLOW_MEMORY_GROWTH)
@@ -70,7 +81,7 @@ target_compile_options(ymfm PRIVATE -w)
 # A client project that enables only C links with the C linker: give it the C++ runtime.
 if(EMSCRIPTEN)
     target_link_options(nativemd INTERFACE -sDEFAULT_TO_CXX)
-elseif(NOT CMAKE_VERSION VERSION_LESS 3.18)
+elseif(NOT MSVC AND NOT CMAKE_VERSION VERSION_LESS 3.18)
     if(APPLE)
         set(NMD_CXX_RUNTIME c++)
     else()
@@ -107,7 +118,7 @@ add_library(musashi_cpu STATIC
     ${MUSASHI_GEN}/m68kops.c)
 target_include_directories(musashi_cpu PUBLIC ${MUSASHI_DIR} ${MUSASHI_GEN})
 target_compile_options(musashi_cpu PRIVATE -w)
-target_link_libraries(musashi_cpu PUBLIC musashi_dasm m)
+target_link_libraries(musashi_cpu PUBLIC musashi_dasm ${NMD_MATH})
 
 # --- Tools ------------------------------------------------------------------
 
@@ -198,7 +209,7 @@ if(NMD_BUILD_TESTS)
     target_compile_options(test_render PRIVATE ${NMD_WARNINGS})
     add_test(NAME render COMMAND test_render)
     add_executable(test_sound tests/test_sound.c)
-    target_link_libraries(test_sound PRIVATE nativemd m)
+    target_link_libraries(test_sound PRIVATE nativemd ${NMD_MATH})
     target_compile_options(test_sound PRIVATE ${NMD_WARNINGS})
     add_test(NAME sound COMMAND test_sound WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
     add_executable(test_z80 tests/test_z80.c)
@@ -420,4 +431,13 @@ if(NMD_BUILD_TESTS)
         PROPERTIES DEPENDS hello_resume_first)
     set_tests_properties(hello_resume_trace PROPERTIES DEPENDS "hello_resume_hybrid;hello_resume_oracle")
     set_tests_properties(hello_resume_state PROPERTIES DEPENDS "hello_resume_hybrid;hello_resume_whole")
+
+    # Windows: the suites' harness needs POSIX (fmemopen, open_memstream), and the listing is
+    # compared byte by byte (line ends). The engine's own tests all run.
+    if(WIN32)
+        set_target_properties(hello_suite hello_suite_bug PROPERTIES EXCLUDE_FROM_ALL ON)
+        set_tests_properties(hello_disasm_listing hello_suite_vint hello_suite_vint_replay hello_suite_hint
+            hello_suite_hint_fuzz hello_suite_readpad hello_suite_states_file hello_suite_detects_bug
+            PROPERTIES DISABLED ON)
+    endif()
 endif()

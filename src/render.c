@@ -977,9 +977,9 @@ static void bump_round(int l, unsigned w, unsigned h, unsigned x, unsigned y, lp
     for (int k = 0; k < 4; k++) {
         const lp *X = nb[k];
         if (!X || !X->id || X->id != E->id || same(X, E)) continue;
-        unsigned sides = 0;
-        for (int j = 0; j < 4; j++) if (nb[j] && same(nb[j], X)) sides |= 1u << j;
-        if (__builtin_popcount(sides) < 3) continue;
+        unsigned sides = 0, count = 0;
+        for (int j = 0; j < 4; j++) if (nb[j] && same(nb[j], X)) { sides |= 1u << j; count++; }
+        if (count < 3) continue;
         /* a corner between two X sides: up + right 2, right + down 8, down + left 6, left + up 0 */
         if ((sides & 1) && (sides & 2)) o[2] = *X;
         if ((sides & 2) && (sides & 4)) o[8] = *X;
