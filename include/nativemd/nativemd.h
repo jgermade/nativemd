@@ -56,11 +56,12 @@ typedef struct nmd_config {
     bool           early_display;
     /*
      * A wide picture (a mod; docs/mods.md): in H40, the renderer draws this many pixels
-     * (336-424, a multiple of 16) instead of 320; 0 = the hardware's width. The 320-pixel
+     * (336-480, a multiple of 16) instead of 320; 0 = the hardware's width. The 320-pixel
      * view sits in the middle, with (width - 320) / 2 more on each side: more of the planes
      * (scrolled as the view) and sprites whose 9-bit X reaches there (X 128 - that much to
-     * 447 + that much: up to 52 px each side at 424). Nothing else changes: VRAM, registers
-     * and timing are the same. The window plane stays in the 320 view; two-cell vertical
+     * 447 + that much; past 448 pixels that is more than 9 bits hold, so there X's bit 9,
+     * which the VDP ignores, counts too: 512-527 at 480). Nothing else changes: VRAM,
+     * registers and timing are the same. The window plane stays in the 320 view; two-cell vertical
      * scroll extends its edge columns; the left-column blank is off; the per-line sprite
      * and dot limits scale with the width. The game decides what to draw there (its tile
      * streaming, object ranges, sprite culling: game mods).
@@ -128,8 +129,8 @@ const uint8_t *nmd_rom(size_t *size);
 /* The picture of the last frame (render.c): 0xFFRRGGBB pixels, rows NMD_FB_STRIDE pixels
  * apart; width 320 (H40) or 256 (H32), or nmd_config.width (a wide picture), height 224
  * or 240 (the active lines). */
-#define NMD_FB_STRIDE 424
-#define NMD_WIDTH_MAX 424
+#define NMD_FB_STRIDE 480
+#define NMD_WIDTH_MAX 480   /* with a strip of 16-pixel blocks ahead on each side, a 512-pixel plane whole */
 const uint32_t *nmd_framebuffer(int *width, int *height);
 /* The picture's row stride in pixels: NMD_FB_STRIDE, or with a smoothing scale its width. */
 unsigned nmd_framebuffer_stride(void);
@@ -208,7 +209,7 @@ void nmd_set_sprites_behind(const int (*ranges)[2], int n, int x, int y, int top
  * over them (a screen of plain colours and lines across: a logo). */
 void nmd_wide_extend(bool on);
 
-/* Between frames (e.g. from a host's menu): nmd_config.width (0 or 336-424; the picture's
+/* Between frames (e.g. from a host's menu): nmd_config.width (0 or 336-480; the picture's
  * width from the next frame) and early_display (the frame order from the next frame; each
  * frame keeps one VBlank either way). */
 void     nmd_set_width(unsigned width);

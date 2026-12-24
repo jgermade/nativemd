@@ -39,6 +39,13 @@ unsigned vdp_width(void)
 /* A wide picture: the 320-pixel view sits in its middle, (width - 320) / 2 from the left. */
 static unsigned wide_off(unsigned width) { return width > 320 ? (width - 320) / 2 : 0; }
 
+/* A sprite's X: 9 bits, as the VDP; and bit 9 in a picture so wide that its right side is
+ * past X 511 (nmd_config.width), where the 9 bits alone would mean the left of the picture. */
+static unsigned sprite_x(const uint8_t *e, unsigned width)
+{
+    return (unsigned)(e[6] << 8 | e[7]) & (128 + 320 + wide_off(width) > 512 ? 0x3FFu : 0x1FFu);
+}
+
 /* One layer's pixel: palette index (0-63, 0 in a line = transparent) and priority; with an
  * art pack also its transparency (255 - alpha; 0 = opaque) and a replacement colour
  * (0xFFRRGGBB; 0 = CRAM's colour of col). */
@@ -349,7 +356,7 @@ static void draw_sprites(unsigned line, px *out, px *under, unsigned width)
         int px0 = 0, py0 = 0, px1 = -1, py1 = -1, ppal = -1;
         for (unsigned k = 0; k < max_total; k++) {
             const uint8_t *e = V.vram + ((sat + gi * 8) & 0xFFFF);
-            int ex = (int)(be16(e + 6) & 0x1FF), ey = (int)(be16(e) & 0x3FF);
+            int ex = (int)sprite_x(e, width), ey = (int)(be16(e) & 0x3FF);
             int ew = (((e[2] >> 2) & 3) + 1) * 8, eh = ((e[2] & 3) + 1) * (il ? 16 : 8), pal = (e[4] >> 5) & 3;
             bool touch = k && pal == ppal && ex <= px1 + 1 && ex + ew >= px0 - 1 && ey <= py1 + 1 && ey + eh >= py0 - 1;
             group[gi & 127] = touch ? group[prev & 127] : (uint8_t)gi;
@@ -372,7 +379,7 @@ static void draw_sprites(unsigned line, px *out, px *under, unsigned width)
         unsigned hcells = ((e[2] >> 2) & 3) + 1, vcells = (e[2] & 3) + 1;
         unsigned link = e[3] & 0x7F;
         uint16_t name = be16(e + 4);
-        unsigned xraw = be16(e + 6) & 0x1FF;
+        unsigned xraw = sprite_x(e, width);
         int vx = (int)xraw - 128;                       /* in the 320 view's coordinates */
         int sw = (int)hcells * 8, side = off;
         bool in_side = (vx + sw > -side && vx + sw <= 0) || (vx >= 320 && vx < 320 + side);
