@@ -29,7 +29,9 @@
  *   u32 entry, u32 then, u32 then_a7, u16 game name length, the name,
  *   then a version 3 state file (its registers: those the entry starts with).
  */
+#ifndef _WIN32
 #define _XOPEN_SOURCE 700   /* realpath */
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -38,6 +40,22 @@
 
 #define STATE_VERSION 3
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
+/* Paths are UTF-8, as everywhere; Windows' own fopen takes them in the system's code page. */
+static FILE *nmd_fopen(const char *path, const char *mode)
+{
+    wchar_t wide[4096], wmode[8];
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, 4096)) return NULL;
+    if (!MultiByteToWideChar(CP_UTF8, 0, mode, -1, wmode, 8)) return NULL;
+    return _wfopen(wide, wmode);
+}
+#else
+#define nmd_fopen fopen
+#endif
+
 /* ---- encoding -------------------------------------------------------------- */
 
 static void put8(FILE *f, unsigned v)   { fputc((int)(v & 0xFF), f); }
@@ -45,17 +63,33 @@ static void put16(FILE *f, unsigned v)  { put8(f, v >> 8); put8(f, v); }
 static void put32(FILE *f, uint32_t v)  { put16(f, v >> 16); put16(f, v & 0xFFFF); }
 static void putn(FILE *f, const void *p, size_t n) { fwrite(p, 1, n, f); }
 
-typedef struct reader { FILE *f; bool ok; } reader;
+/* The absolute path of an existing file, in out[4096]. */
+static bool full_path(const char *path, char *out)
+{
+#ifdef _WIN32
+    return _fullpath(out, path, 4096) != NULL;
+#else
+    return realpath(path, out) != NULL;
+#endif
+}
+
+typedef struct reader { const uint8_t *p; size_t left; bool ok; } reader;
 
 static unsigned get8(reader *r)
 {
-    int c = fgetc(r->f);
-    if (c == EOF) { r->ok = false; return 0; }
-    return (unsigned)c;
+    if (!r->left) { r->ok = false; return 0; }
+    r->left--;
+    return *r->p++;
 }
 static unsigned get16(reader *r) { unsigned hi = get8(r); return hi << 8 | get8(r); }
 static uint32_t get32(reader *r) { uint32_t hi = get16(r); return hi << 16 | get16(r); }
-static void getn(reader *r, void *p, size_t n) { if (fread(p, 1, n, r->f) != n) r->ok = false; }
+static void getn(reader *r, void *p, size_t n)
+{
+    if (r->left < n) { r->ok = false; r->left = 0; return; }
+    memcpy(p, r->p, n);
+    r->p += n;
+    r->left -= n;
+}
 
 static bool write_to(FILE *f, const nmd_state_image *s)
 {
@@ -92,7 +126,7 @@ static bool write_to(FILE *f, const nmd_state_image *s)
 
 bool nmd_state_write(const char *path, const nmd_state_image *s)
 {
-    FILE *f = fopen(path, "wb");
+    FILE *f = nmd_fopen(path, "wb");
     if (!f) return false;
     bool ok = write_to(f, s);
     return fclose(f) == 0 && ok;
@@ -101,7 +135,7 @@ bool nmd_state_write(const char *path, const nmd_state_image *s)
 /* The whole file at path, malloc'd; NULL if it cannot be read. */
 static uint8_t *slurp(const char *path, size_t *len)
 {
-    FILE *f = fopen(path, "rb");
+    FILE *f = nmd_fopen(path, "rb");
     if (!f) return NULL;
     size_t cap = 1 << 18, n = 0;
     uint8_t *b = malloc(cap);
@@ -149,19 +183,15 @@ static uint8_t *resolve_delta(const uint8_t *d, size_t dlen, size_t *len)
 bool nmd_state_write_delta(const char *path, const char *base, const nmd_state_image *s)
 {
     char abs[4096];
-    if (!realpath(base, abs)) return false;
+    if (!full_path(base, abs)) return false;
     size_t blen, nlen = 0;
     uint8_t *b = slurp(abs, &blen);
     if (!b || blen < 4 || memcmp(b, "NMDS", 4) != 0) { free(b); return nmd_state_write(path, s); }   /* no plain base */
-    char *mem = NULL;
-    FILE *m = open_memstream(&mem, &nlen);
-    if (!m) { free(b); return false; }
-    bool ok = write_to(m, s);
-    ok = fclose(m) == 0 && ok;
-    if (!ok || nlen != blen) { free(b); free(mem); return ok && nmd_state_write(path, s); }
-    const uint8_t *n = (const uint8_t *)mem;
-    FILE *f = fopen(path, "wb");
-    if (!f) { free(b); free(mem); return false; }
+    /* The whole state first: its bytes, and what stays if it is no delta of the base. */
+    uint8_t *n = nmd_state_write(path, s) ? slurp(path, &nlen) : NULL;
+    if (!n || nlen != blen) { bool whole = n != NULL; free(b); free(n); return whole; }
+    FILE *f = nmd_fopen(path, "wb");
+    if (!f) { free(b); free(n); return false; }
     size_t plen = strlen(abs);
     putn(f, "NMDD", 4); put16(f, 1); put16(f, (unsigned)plen); putn(f, abs, plen);
     long count_at = ftell(f);
@@ -181,8 +211,8 @@ bool nmd_state_write_delta(const char *path, const char *base, const nmd_state_i
     }
     fseek(f, count_at, SEEK_SET);
     put32(f, count);
-    ok = !ferror(f);
-    free(b); free(mem);
+    bool ok = !ferror(f);
+    free(b); free(n);
     return fclose(f) == 0 && ok;
 }
 
@@ -201,17 +231,13 @@ static void reset_latches(nmd_state_image *s)
 /* An NMDS file's bytes into *s. */
 static bool parse_state(const uint8_t *buf, size_t len, nmd_state_image *s)
 {
-    FILE *f = fmemopen((void *)buf, len, "rb");
-    if (!f) return false;
-    reader r = { f, true };
+    reader r = { buf, len, true };
     char magic[4];
     getn(&r, magic, 4);
     unsigned version = get16(&r);
     (void)get16(&r);
-    if (!r.ok || memcmp(magic, "NMDS", 4) != 0 || version < 1 || version > STATE_VERSION) {
-        fclose(f);
+    if (!r.ok || memcmp(magic, "NMDS", 4) != 0 || version < 1 || version > STATE_VERSION)
         return false;
-    }
     for (int i = 0; i < 8; i++) s->regs.d[i] = get32(&r);
     for (int i = 0; i < 8; i++) s->regs.a[i] = get32(&r);
     s->regs.sr = (uint16_t)get16(&r);
@@ -241,7 +267,6 @@ static bool parse_state(const uint8_t *buf, size_t len, nmd_state_image *s)
         getn(&r, s->psg_vol, 4); s->psg_noise = (uint8_t)get8(&r); s->psg_latch = (uint8_t)get8(&r);
         (void)get16(&r);
     }
-    fclose(f);
     return r.ok;
 }
 
@@ -387,7 +412,7 @@ bool nmd_savestate_save(const char *path, char *msg, size_t msg_size)
     if (!st) return say(msg, msg_size, "out of memory");
     nmd_state_capture(st);
     st->regs = r.regs;
-    FILE *f = fopen(path, "wb");
+    FILE *f = nmd_fopen(path, "wb");
     if (!f) { free(st); if (msg) snprintf(msg, msg_size, "cannot write %s", path); return false; }
     size_t nlen = strlen(g->name);
     putn(f, "NMSV", 4); put16(f, SAVESTATE_VERSION); put16(f, 0);

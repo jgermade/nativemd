@@ -134,23 +134,39 @@ static void test_entry(void)
     }
 }
 
+/* What was written to a temporary file, as text; closes it. */
+static void read_back(FILE *f, char *buf, size_t size)
+{
+    rewind(f);
+    buf[fread(buf, 1, size - 1, f)] = 0;
+    fclose(f);
+}
+
+/* A temporary file with a recorded trace, ready to read. */
+static FILE *recording(const char *rec)
+{
+    FILE *f = tmpfile();
+    fputs(rec, f);
+    rewind(f);
+    return f;
+}
+
 /* ROM writes without a mapper: no effect, traced, counted; fatal in strict mode. */
 static void test_rom_writes(void)
 {
     setup();
-    char *buf = NULL;
-    size_t len = 0;
-    FILE *mem = open_memstream(&buf, &len);
+    static char buf[4096];
+    FILE *mem = tmpfile();
+    CHECK(mem != NULL, "temporary file");
     nmd_trace_open(mem);
     m68k_wr16(0x000100, 0xBEEF);
     m68k_wr16(0x000100, 0x0001);
     call_routine(0x000400);
     nmd_trace_open(NULL);
-    fclose(mem);
+    read_back(mem, buf, sizeof buf);
     CHECK(memcmp(nmd_rom(NULL) + 0x100, "SE", 2) == 0, "ROM unchanged by a write");
-    CHECK(buf && strstr(buf, "000100") && strstr(buf, "BEEF") && strstr(buf, "000123"),
-          "ROM writes traced: %s", buf ? buf : "(none)");
-    free(buf);
+    CHECK(strstr(buf, "000100") && strstr(buf, "BEEF") && strstr(buf, "000123"),
+          "ROM writes traced: %s", buf);
     const nmd_rom_write_site *sites;
     uint64_t other;
     size_t n = nmd_rom_write_sites(&sites, &other);
@@ -254,14 +270,14 @@ static void test_trace(void)
 {
     setup();
     char buf[4096] = {0};
-    FILE *f = fmemopen(buf, sizeof buf, "w");
+    FILE *f = tmpfile();
     nmd_trace_open(f);
     m68k_wr16(0xFF1234, 0x0A3C);
     (void)m68k_rd16(0xFF1234);
     m68k_wr8(0xFF0001, 0x7F);
     m68k_clr8(0xFF0001);
     nmd_trace_open(NULL);
-    fclose(f);
+    read_back(f, buf, sizeof buf);
     const char *want =
         "W16 FF1234 <- 0A3C\n"
         "R16 FF1234 -> 0A3C\n"
@@ -309,7 +325,7 @@ static void test_replay(void)
         "R16 C00004 -> BEEF\n"
         "W8 A10009 <- 40\n"
         "R8 A10003 -> 12\n";
-    FILE *f = fmemopen((void *)rec, strlen(rec), "r");
+    FILE *f = recording(rec);
     CHECK(nmd_replay_open(f), "replay open");
     fclose(f);
     CHECK(nmd_replay_remaining() == 2, "two device reads recorded");
@@ -321,7 +337,7 @@ static void test_replay(void)
     EXPECT_FATAL(m68k_rd16(HW_VDP_CTRL));                   /* nothing left */
     nmd_replay_close();
 
-    f = fmemopen((void *)rec, strlen(rec), "r");
+    f = recording(rec);
     nmd_replay_open(f);
     fclose(f);
     EXPECT_FATAL(m68k_rd8(HW_IO_DATA1));                    /* out of order */

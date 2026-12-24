@@ -16,7 +16,9 @@ static double outer_sum, inner_sum;
 static void inner_entry(void)
 {
     double x = 0.5;
+#ifdef __GNUC__
     CHECK(((uintptr_t)__builtin_frame_address(0) & 15) == 0);
+#endif
     for (;;) {                                          /* never ends: destroyed suspended */
         inner_steps++;
         x *= 1.5;
