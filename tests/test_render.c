@@ -126,6 +126,24 @@ static void test_wide(void)
     CHECK(pixel(10, 100) == WHITE, "wide: a sprite in the side drawn without counting: %08X", pixel(10, 100));
     sprite(0, 0, 0, 0, 0x0002, 0);
     nmd_wide_blank(0, 0);
+
+    /* The widest: the right side past X 511 with X's bit 9; the same 9 bits without it are
+     * left of the picture; 512 is not X 0, the mask. */
+    setup_width = 480;
+    setup();
+    put16(0xE000 + 49 * 2, 0x0002);                      /* plane B (49,0): view x 392-399, the last cell */
+    sprite(0, 128 + 40, 0, 1, 0x2003, 128 + 72);
+    sprite(1, 128 + 40, 0, 2, 0x2003, 512);             /* view x 384: picture x 464 */
+    sprite(2, 128 + 40, 0, 3, 0x2003, 520);             /* 392: 472 */
+    sprite(3, 128 + 40, 0, 4, 0x2003, 128 + 88);        /* not masked */
+    sprite(4, 128 + 50, 0, 0, 0x2003, 8);               /* view x -120: out */
+    nmd_run_frames(1);
+    nmd_framebuffer(&w, &h);
+    CHECK(w == 480 && h == 224, "widest: %dx%d", w, h);
+    CHECK(pixel(472, 0) == GREEN && pixel(479, 0) == GREEN && pixel(471, 0) == BLUE, "widest: the plane's last cell");
+    CHECK(pixel(464, 40) == WHITE && pixel(479, 40) == WHITE && pixel(463, 40) == BLUE, "widest: sprites past X 511");
+    CHECK(pixel(168, 40) == WHITE, "widest: X 512 does not mask");
+    CHECK(pixel(0, 50) == BLUE && pixel(472, 50) == BLUE, "widest: X 8 out of the picture");
     setup_width = 0;
 }
 

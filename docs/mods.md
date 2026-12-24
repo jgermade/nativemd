@@ -30,7 +30,7 @@ weakening the verification. Draft; the first one to build is widescreen.
 
 | Capability | What the engine does | Off |
 |---|---|---|
-| Wide picture | `nmd_config.width` > 320 (336-424, multiple of 16): the 320-pixel view in the middle, (width - 320) / 2 more on each side: planes scrolled as the view (H40 planes are 512 px wide: no repeat up to 496), sprites where their 9-bit X reaches (X 128 - side .. 447 + side, with X = 0 still the mask), the per-line limits the VDP's (20 sprites, 320 dots; sprites wholly in the sides not counted, off-picture ones counted: games use off-screen sprites to fill a line), the window plane in the view only; the host's window for the new aspect | 320 / 256 from the VDP's H40 / H32 |
+| Wide picture | `nmd_config.width` > 320 (336-480, multiple of 16): the 320-pixel view in the middle, (width - 320) / 2 more on each side: planes scrolled as the view (H40 planes are 512 px wide: at 480 a game that keeps a 16-pixel strip drawn ahead on each side fills them whole), sprites where their 9-bit X reaches (X 128 - side .. 447 + side; past 448 px, X's bit 9 counts too, for 512-527; with X = 0 still the mask), the per-line limits the VDP's (20 sprites, 320 dots; sprites wholly in the sides not counted, off-picture ones counted: games use off-screen sprites to fill a line), the window plane in the view only; the host's window for the new aspect | 320 / 256 from the VDP's H40 / H32 |
 | Sprite limits | per-line sprite and dot limits raised (no flicker) | the VDP's 20 / 320 (H40) |
 | Ends blanked | `nmd_wide_blank(left, right)`: the wide picture's first / last pixels black (past a level's ends) | 0, 0 |
 | Art packs (A) | the renderer draws tiles keyed by their pattern (+ palette line) with a replacement image (true colour, alpha) or an alpha: `nmd_pack_*`, `--pack DIR` | none |
@@ -64,7 +64,7 @@ edges, compact statistics and fullscreen (`nmd_play_set_defaults`). `--mod NAME=
 | Mod | Hooks (where in the client) | Notes |
 |---|---|---|
 | `input-early` | V-INT's ReadJoypads moved to when WaitForVint returns | as Sonic 1's; check: `sonic2/scripts/input_early.sh` |
-| `widescreen` | the planes' strips and first rows (`draw.c`, `levelsetup.c`, `titlecardart.c`), BuildSprites' culling and the water's surface (`sprites.c`), the rings' window, the HUD, the players' sides (LevelBound); width, blanking and the redraw when it changes: `mods.c`, before V-INT's end | `--width 336-424`, `--mod width=auto`, `wide-ends=black`, `wide-hud=view`. No camera or object loading change. The title reaches the sides, and the logo with its streaks and Sonic (`nmd_wide_extend`); menus, special stage and ending between black ones. Two players: both views (`sprites2p.c`, `hud.c`), a level's ends always filled; at 320 with `two-player=sides`. What waits until it is on screen starts sooner. Checks: `sonic2/scripts/widescreen.sh`, `two_player.sh` |
+| `widescreen` | the planes' strips and first rows (`draw.c`, `levelsetup.c`, `titlecardart.c`), BuildSprites' culling and the water's surface (`sprites.c`), the rings' window, the HUD, the players' sides (LevelBound); width, blanking and the redraw when it changes: `mods.c`, before V-INT's end | `--width 336-480`, `--mod width=auto`, `wide-ends=black`, `wide-hud=view`. No camera or object loading change. The title reaches the sides, and the logo with its streaks and Sonic (`nmd_wide_extend`); menus, special stage and ending between black ones. Two players: both views (`sprites2p.c`, `hud.c`), a level's ends always filled; at 320 with `two-player=sides`. What waits until it is on screen starts sooner. Checks: `sonic2/scripts/widescreen.sh`, `two_player.sh` |
 | `shield`, `waterfalls`, `bushes` | `seethrough.c` (the art pack's entries, set at V-INT); BuildSprites for the shield (`sprites.c`) | `--mod shield=1-4`: the outer ring and the pulsing core, which the game shows in turns, both every frame at an alpha (soft, normal, strong, smooth pulse: half steps between its five bands). `--mod waterfalls`, `waterfalls=filled`: Emerald Hill's (sprites) and Aquatic Ruin's (plane A). `--mod bushes`: Emerald Hill's and Hill Top's round bushes (plane A), their 2x2 checkerboard drawn instead as a see-through cloud of tufts (true colour, from the palette, made again when it changes). Two players: no shield mod. Check: `sonic2/scripts/see_through.sh` |
 | `walls` | BuildSprites tells the player's and the shield's sprites (`sprites.c`); the engine's `nmd_set_sprites_behind` | behind a wall that covers the player but for a few lines, his shoes and the shield's edge came out on the wall's other side. Cut there, column by column; not by thin or narrow fronts (grass, flowers, posts), nor once he is 6 lines past it. One player. Check: `see_through.sh` |
 | `springs` | `seethrough.c` | the caps of the up, sideways and diagonal springs (red, yellow) in smooth shades, as Sonic 1's; not Oil Ocean's green ones. Check: `see_through.sh` |
@@ -103,9 +103,10 @@ edges, compact statistics and fullscreen (`nmd_play_set_defaults`). `--mod NAME=
    limits (a boss arena that closes the limits keeps its sides), and moves the HUD to the
    left edge of what is shown. Tile strips no longer read left of the layout's X 0.
 5. The special stage's sides (done 2026-12-01): SS_ShowLayout's culling widened by the
-   side. Its block matrix (16 x 16 blocks of 24 px, around the centre) reaches 192 px each
-   way, so at 424 px the outermost 20 px can miss a block; the matrix is RAM layout, left as
-   is. The results screen and the other screens drawn for 320 keep their picture in the
+   side. Its block matrix (16 x 16 blocks of 24 px, around the
+   centre) reaches 192 px each way: with the mod a grid of 24 x 24 is drawn instead, enough
+   for 480 px at any angle; the matrix in RAM is left as is. Past the console's 80 sprites
+   the blocks furthest to the sides are left out. The results screen and the other screens drawn for 320 keep their picture in the
    middle.
 6. The HUD option (done 2026-12-01): `--mod wide-hud=view` keeps the HUD where the console
    had it (default `edge`: the left edge of what is shown). Play and hybrid runs accept
