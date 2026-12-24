@@ -21,7 +21,7 @@ reference emulators (`docs/harness.md`, "Sound checks"). Current plan:
 [ROADMAP/2026-12-22](ROADMAP/2026-12-22/).
 
 Runs on macOS (Apple silicon) and Linux (arm64 and x86-64; gcc or clang). The engine alone also builds for
-Android (arm64, x86-64), for apps with a host of their own. With Emscripten
+Android (arm64, x86-64) and Windows (x86-64; MSVC or MinGW-w64), for apps with a host of their own. With Emscripten
 (`emcmake cmake ...`) it also builds to WebAssembly: the tools for node, and the desktop host for a page (a game in a
 browser: nativemd-hedge's `web/`).
 
